@@ -344,6 +344,8 @@ static void configure_k3_runtime()
     setenv("PS3_RSX_PROGRAM_CACHE", "1", 0);
     // The RSX engine checks host AVX2 support and packs short tails scalarly.
     setenv("PS3_RSX_VECTOR_Z16", "1", 0);
+    // Pack Z24S8 in double precision and convert complete ARGB rows directly.
+    setenv("PS3_RSX_VECTOR_READBACK", "1", 0);
     // Warm campaign A/B: reuse staging, batch vertex fetches, verify cached
     // SPU images against their full contents. Each has a "0" reference path.
     setenv("PS3RECOMP_VK_REUSE_READBACK", "1", 0);

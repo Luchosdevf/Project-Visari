@@ -106,6 +106,69 @@ The Botzone objectives and views differed, so only the check cost per MiB
 is informative here. The first FNV Botzone attempt reached deployment but
 recorded zero flips in the trace window; the table uses its retry.
 
+## Mapped depth with Z16 packing enabled
+
+`f9b9c93`, warm campaign, 100 intervals per run with CPU sampling. Test
+whether packing from mapped Vulkan memory saves a staging copy on the
+critical path. `PS3_RSX_MAPPED_DEPTH=0` (A) versus `1` (B); 25.69 MiB
+read and 16.36 MiB packed per interval. All times in ms per interval.
+
+| Capture | Read / pack | Mean / p95 / p99 | Flips/s / 1% low | FIFO CPU / link wait | GPU commands |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| depth-map-a1 | 6.27 / 3.79 | 136.68 / 159.43 / 174.46 | 7.316 / 5.59 | 72.65 / 32.50 | 20.26 |
+| depth-map-b1 | 3.22 / 4.16 | 145.01 / 198.23 / 220.05 | 6.896 / 4.38 | 73.32 / 34.89 | 20.56 |
+| depth-map-b2 | 2.91 / 3.87 | 136.22 / 161.34 / 175.97 | 7.341 / 5.58 | 70.85 / 34.98 | 19.81 |
+| depth-map-a2 | 6.18 / 3.74 | 136.57 / 161.49 / 169.54 | 7.322 / 5.68 | 72.50 / 32.59 | 20.28 |
+
+All eight Vulkan fixtures matched cold and warm. No lost events or CPU
+samples. Despite faster readback, link waits grew in both comparisons and
+the first mapped run had a worse tail. Leave off. Investigate SPU execution
+instead of assuming the saved copy determines the flip interval.
+
+## Interpreter targeting and vector readback
+
+Same `f9b9c93` setup as the mapped-depth series, mapped mode off. Each
+series starts with the preceding series' last reference run. All samples
+cover 100 warm campaign intervals with CPU sampling and no lost events.
+
+First, only `spu_interp.c` changed from SSE4.1 to `-march=znver3` with
+FP contraction off. The differential fixture matched 2,097,152 operand
+pairs and 40,448 instruction pairs, and handoff tests passed. Estimated
+aggregate interpreter CPU increased in both pairs. Removed this build
+experiment; the existing Zen 3 post-processing and geometry flags remain.
+
+| Capture | Interpreter CPU ms | Mean / p95 / p99 ms | Flips/s / 1% low |
+| --- | ---: | ---: | ---: |
+| depth-map-a2 | 131.06 | 136.57 / 161.49 / 169.54 | 7.322 / 5.68 |
+| zen-interp-b1 | 145.02 | 137.12 / 163.10 / 178.41 | 7.293 / 5.38 |
+| zen-interp-b2 | 146.64 | 136.99 / 163.33 / 167.24 | 7.300 / 5.73 |
+| zen-interp-a2 | 129.65 | 137.09 / 161.94 / 168.13 | 7.295 / 5.63 |
+
+Next, `PS3_RSX_VECTOR_READBACK=1` (B) enables the SDK's AVX2 double-precision
+Z24S8 packing and direct conversion of whole ARGB rows. `0` (A) restores
+scalar Z24S8 and in-place color conversion followed by a copy. Z16 packing
+remained enabled. Each campaign run packed 16.36 MiB per interval.
+
+| Capture | Pack ms | Mean / p95 / p99 ms | Flips/s / 1% low | FIFO CPU / link wait ms | GPU command ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| zen-interp-a2 | 3.812 | 137.09 / 161.94 / 168.13 | 7.295 / 5.63 | 72.76 / 32.96 | 20.16 |
+| vec-rb-b1 | 2.295 | 134.94 / 159.10 / 168.28 | 7.411 / 5.68 | 70.36 / 34.06 | 20.03 |
+| vec-rb-b2 | 2.223 | 137.16 / 163.53 / 166.45 | 7.291 / 5.73 | 72.00 / 34.78 | 19.86 |
+| vec-rb-a2 | 3.829 | 137.87 / 161.14 / 170.64 | 7.253 / 5.80 | 72.45 / 34.75 | 20.07 |
+| vec-rb-default | 2.285 | 136.35 / 162.29 / 166.88 | 7.334 / 5.69 | 67.32 / 38.96 | 19.79 |
+
+Enabled on AVX2 hosts: packing and mean interval improved in both pairs;
+tail changes were mixed. Eight Vulkan scenes matched byte for byte cold
+and warm. CTest `readback` compares both depth formats and color conversion
+across widths 1–1280, including unaligned destinations and tail guards.
+
+`vec-rb-bot` verified deployment with the new default in Botzone. 100
+intervals: 6.511 flips/s, 153.58 / 166.94 / 171.71 ms, 5.73 flips/s low,
+1,579.2 draws, 1.394 ms packing 10.33 MiB, 50.93 ms FIFO CPU, 86.39 ms
+link wait and 10.53 ms GPU command time. No matched spawn control; this
+does not establish a Botzone gain. Investigate the 42.11 ms of unattributed
+link waiting before tuning the interpreter further.
+
 ## Selected measurements
 
 ### SPU interpreter handoff, warm caches
