@@ -1,0 +1,42 @@
+#version 450
+
+// Expand an RSX R16 level into tightly packed little-endian texels.
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Guest { uint words[]; } guest;
+layout(binding = 1, std430) writeonly buffer Linear { uint words[]; } linear;
+layout(push_constant) uniform Texture {
+    uint width;
+    uint height;
+    uint pitch_words16;
+    uint shared_bits;
+    uint swizzled;
+} tex;
+
+uint spread(uint x)
+{
+    x = (x | (x << 8)) & 0x00ff00ffu;
+    x = (x | (x << 4)) & 0x0f0f0f0fu;
+    x = (x | (x << 2)) & 0x33333333u;
+    return (x | (x << 1)) & 0x55555555u;
+}
+
+uint texel(uint x, uint y)
+{
+    uint i = y * tex.pitch_words16 + x;
+    if (tex.swizzled != 0) {
+        uint bits = tex.shared_bits;
+        uint mask = (1u << bits) - 1u;
+        i = spread(x & mask) | (spread(y & mask) << 1) | (((x | y) >> bits) << (2u * bits));
+    }
+    uint raw = (guest.words[i / 2u] >> ((i & 1u) * 16u)) & 65535u;
+    return (raw >> 8) | ((raw & 255u) << 8);
+}
+
+void main()
+{
+    uint pair = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (pair >= tex.width / 2u || y >= tex.height) return;
+    linear.words[y * (tex.width / 2u) + pair] =
+        texel(pair * 2u, y) | (texel(pair * 2u + 1u, y) << 16);
+}

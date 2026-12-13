@@ -1,0 +1,81 @@
+#version 450
+// One lane per source pixel, four destination pixels. The one-pixel halo
+// comes from the SPU job, including at the edge of a guest surface.
+layout(local_size_x=8, local_size_y=8) in;
+#ifdef RESIDENT_SCENE
+layout(std430, binding=0) readonly buffer Inputs { uint data[]; };
+layout(std430, binding=1) writeonly buffer Scene { uint rgba[]; };
+layout(push_constant) uniform Params { uint preserveOrder; };
+const uint width=80, rows=30, pitch=88, origin=92, words=1;
+#else
+layout(std430, binding=0) buffer Tile { uint data[]; };
+layout(push_constant) uniform Params {
+    uint width, rows, pitch, origin, words, outputBase;
+};
+#endif
+
+uint swapPairs(uint x) {
+    return ((x & 0x00ff00ffu) << 8) | ((x >> 8) & 0x00ff00ffu);
+}
+ivec4 pixel(uint i) {
+    uint a = data[i];
+    if (words == 1u)
+        return ivec4((uvec4(a) >> uvec4(0,8,16,24)) & 255u);
+    // Big-endian signed halfword operands of MPYA.
+    uvec2 v = uvec2(swapPairs(a), swapPairs(data[i+1u]));
+    return ivec4(v.x << 16, v.x, v.y << 16, v.y) >> 16;
+}
+ivec4 horizontal(ivec4 center, ivec4 side) {
+    ivec4 sum = 3 * center + side;
+    return (sum << 16) >> 16;
+}
+void writePixel(uint i, ivec4 middle, ivec4 vertical) {
+    uvec4 v = uvec4(3 * middle + vertical) >> 4;
+#ifdef RESIDENT_SCENE
+    uint block = gl_GlobalInvocationID.z;
+    uint flags = data[96u*32u*88u+block];
+    if (flags != 0u) {
+        uint local = (i/1280u%60u)*160u + (i%1280u%160u);
+        uint raw = data[96u*32u*88u + 96u + block*9600u + local];
+        uvec4 layer = (uvec4(raw) >> uvec4(0,8,16,24)) & 255u;
+        if ((flags & 2048u) != 0u) layer = (layer * (256u-v.x)) >> 8;
+        v = min(v+layer,uvec4(255u));
+    }
+    uint packed = v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
+    rgba[i] = preserveOrder != 0 ? packed : (packed >> 8) | (packed << 24);
+#else
+    if (words == 1u) {
+        data[i] = v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
+    } else {
+        data[i] = swapPairs((v.x & 65535u) | (v.y << 16));
+        data[i+1u] = swapPairs((v.z & 65535u) | (v.w << 16));
+    }
+#endif
+}
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= width || y >= rows) return;
+    uint i = origin + y * pitch + x * words;
+#ifdef RESIDENT_SCENE
+    uint tile = gl_GlobalInvocationID.z;
+    i += tile * 32u * pitch;
+    uint o = (tile / 8u * 60u + 2u*y)*1280u + tile%8u*160u + 2u*x;
+    const uint stride = 1280u;
+#else
+    uint o = outputBase + (4u * y * width + 2u * x) * words;
+    uint stride = 2u*width*words;
+#ifdef SCENE_BATCH
+    i += gl_GlobalInvocationID.z * (rows+2u) * pitch;
+    o += gl_GlobalInvocationID.z * 4u * width * rows * words;
+#endif
+#endif
+    ivec4 center = pixel(i), above = pixel(i-pitch), below = pixel(i+pitch);
+    for (uint k = 0; k < 2; ++k) {
+        uint side = k == 0 ? i-words : i+words;
+        ivec4 mid = horizontal(center, pixel(side));
+        // MPYA sign-extends its multiplicands but the additive SHUFB
+        // operand is a zero-extended halfword, even when bit 15 is set.
+        writePixel(o+k*words, mid, 3*above + (pixel(side-pitch) & 65535));
+        writePixel(o+stride+k*words, mid, 3*below + (pixel(side+pitch) & 65535));
+    }
+}

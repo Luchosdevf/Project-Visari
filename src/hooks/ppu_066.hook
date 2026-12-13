@@ -1,0 +1,27 @@
+sha256 1d406d31bb1b9795e8ebb585ffe21f49b5b868c9b515868d5a978350e64b37f8
+@@ 2 0
+#include "ps3emu/ps3_ftrace.h"
+@@ 49844 1
+        {
+            const uint64_t ea = ctx->gpr[11], job = ctx->gpr[9];
+            const int stored = ctx->reserve_addr == uint32_t(ea) && ppu_stdcx64(ea, ctx->reserve_value, job);
+            ctx->cr = (ctx->cr & ~(0xFu << 28)) | (stored ? (2u << 28) : 0u) | ((ctx->xer >> 31) << 28);
+            ctx->reserve_addr = 0;
+            if (stored && ctx->gpr[12] == 0x11118D80u && PS3_FT_ON()) {
+                const uint64_t now = ps3_ft_now();
+                ps3_ft_span(PS3_FT_WWS_ENQUEUE, 0, uint32_t(ea), uint32_t(job), now, now);
+            }
+        }
+@@ 49975 1
+        {
+            const uint64_t ea = ctx->gpr[11], job = ctx->gpr[4];
+            const int stored = ctx->reserve_addr == uint32_t(ea) && ppu_stdcx64(ea, ctx->reserve_value, job);
+            ctx->cr = (ctx->cr & ~(0xFu << 28)) | (stored ? (2u << 28) : 0u) | ((ctx->xer >> 31) << 28);
+            ctx->reserve_addr = 0;
+            const bool post_unlock = ea == 0x11115f28u && (job >> 32) == 0x00300001u;
+            const bool geometry_list = ctx->gpr[8] == 0x11118D80u;
+            if (stored && (post_unlock || geometry_list) && PS3_FT_ON()) {
+                const uint64_t now = ps3_ft_now();
+                ps3_ft_span(PS3_FT_WWS_ENQUEUE, 0, uint32_t(ea), uint32_t(job), now, now);
+            }
+        }

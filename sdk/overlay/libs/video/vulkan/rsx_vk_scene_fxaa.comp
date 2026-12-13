@@ -1,0 +1,51 @@
+#version 450
+
+// Directional FXAA for the scene before the guest's compositing and HUD.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene;
+layout(binding = 1, rgba8) writeonly uniform image2D filtered;
+
+float luma(vec3 rgb)
+{
+    return dot(rgb, vec3(0.299, 0.587, 0.114));
+}
+
+float luma_at(ivec2 p, ivec2 limit)
+{
+    return luma(texelFetch(scene, clamp(p, ivec2(0), limit), 0).rgb);
+}
+
+void main()
+{
+    ivec2 size = imageSize(filtered);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, size))) return;
+
+    vec4 center = texelFetch(scene, p, 0);
+    float middle = luma(center.rgb);
+    ivec2 limit = size - 1;
+    float nw = luma_at(p + ivec2(-1, -1), limit);
+    float ne = luma_at(p + ivec2( 1, -1), limit);
+    float sw = luma_at(p + ivec2(-1,  1), limit);
+    float se = luma_at(p + ivec2( 1,  1), limit);
+    float low = min(middle, min(min(nw, ne), min(sw, se)));
+    float high = max(middle, max(max(nw, ne), max(sw, se)));
+    if (high - low < max(0.0833, high * 0.166)) {
+        imageStore(filtered, p, center);
+        return;
+    }
+
+    vec2 direction = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    float reduction = max((nw + ne + sw + se) * (0.25 / 8.0), 1.0 / 128.0);
+    direction = clamp(direction / (min(abs(direction.x), abs(direction.y)) + reduction),
+                      vec2(-8.0), vec2(8.0)) / vec2(size);
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec3 inner = 0.5 * (textureLod(scene, uv - direction / 6.0, 0.0).rgb +
+                        textureLod(scene, uv + direction / 6.0, 0.0).rgb);
+    vec3 extended = 0.5 * inner +
+                    0.25 * (textureLod(scene, uv - direction * 0.5, 0.0).rgb +
+                            textureLod(scene, uv + direction * 0.5, 0.0).rgb);
+    float result_luma = luma(extended);
+    imageStore(filtered, p, vec4(result_luma < low || result_luma > high ? inner : extended,
+                                center.a));
+}

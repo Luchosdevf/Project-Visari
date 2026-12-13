@@ -1,0 +1,39 @@
+sha256 837cee6679b5f8a8dba3f7e88f06883001bfe941e27bc914f1de8b8dd74c7660
+@@ 3 0
+#include "ps3emu/ps3_ftrace.h"
+#if defined(K3_GEOMETRY_SIMD) && !defined(SPU_SCALAR_HELPERS)
+#include "../fi_vector.h"
+#include "../geometry_simd.h"
+#endif
+#include "../k3_post_upsample/upsample.h"
+void k3_post_trace_enter(const spu_context*, uint32_t);
+void k3_post_trace_return(const spu_context*, uint32_t);
+@@ 14 0
+        k3_post_trace_enter(ctx, 0x43188602u);
+@@ 109 0
+        k3_post_trace_return(ctx, 0x43188602u);
+@@ 147 0
+        k3_post_trace_return(ctx, 0x43188602u);
+@@ 2742 0
+        UP_RUN(53F8);
+@@ 2903 0
+        UP_RUN(53F8);
+@@ 3190 0
+        UP_RUN(5868);
+@@ 3441 0
+        UP_RUN(5868);
+@@ 3754 0
+        UP_RUN(5D48);
+@@ 3825 0
+        UP_RUN(5D48);
+@@ 3950 0
+        UP_RUN(5F38);
+@@ 3989 0
+        UP_RUN(5F38);
+@@ 4465 0
+        const uint64_t begin = PS3_FT_ON() ? ps3_ft_now() : 0;
+@@ 4468 0
+        if (begin)
+            ps3_ft_span(PS3_FT_FIFO_PUT, spu_ls_read32(ctx, 0x1C8),
+                        ctx->gpr[5]._u32[0] + ctx->gpr[6]._u32[0] - 128u,
+                        0x43188602u, begin, ps3_ft_now());

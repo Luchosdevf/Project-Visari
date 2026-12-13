@@ -1,0 +1,91 @@
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 953d050..92ed9f0 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -246,6 +246,8 @@ typedef struct vk_state {
+     VkSurfaceKHR     surface;
+     VkSwapchainKHR   swapchain;
+     VkExtent2D       sc_extent;
++    VkFormat         sc_format;
++    vk_buffer        hud;
+     u32              sc_count;
+     VkImage          sc_images[8];
+     VkSemaphore      sc_done[8];      /* per image: the present waits on it */
+@@ -1990,11 +1992,14 @@ static int vk_env_on(const char* name)
+     return v && v[0] && v[0] != '0';
+ }
+ 
++extern const void* visari_hud(unsigned*, unsigned*, int, int) __attribute__((weak));
++
+ static void vk_window_drop(const char* why)
+ {
+     if (why) VK_LOG("window disabled, continuing headless: %s\n", why);
+     if (s_vk.device && pvkDeviceWaitIdle) {
+         vk_device_idle();
++        vk_destroy_buffer(&s_vk.hud);
+         for (u32 i = 0; i < 8; i++)
+             if (s_vk.sc_done[i]) {
+                 pvkDestroySemaphore(s_vk.device, s_vk.sc_done[i], NULL);
+@@ -2150,6 +2155,7 @@ static int vk_create_swapchain(void)
+         VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
+ 
+     s_vk.sc_extent = ext;
++    s_vk.sc_format = fmt.format;
+     s_vk.sc_count = n;
+     VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
+     return 0;
+@@ -2161,6 +2167,35 @@ static void vk_swapchain_lost(void)
+     if (vk_create_swapchain()) vk_window_drop("the swapchain could not be recreated");
+ }
+ 
++/* The previous window submission has completed before this buffer is reused.
++ * Draw only onto the acquired swapchain image, after the full-frame blit. */
++static void vk_window_hud(VkCommandBuffer cb, VkImage image)
++{
++    if (!visari_hud) return;
++    const VkFormat f = s_vk.sc_format;
++    int rgba = f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_R8G8B8A8_SRGB;
++    if (!rgba && f != VK_FORMAT_B8G8R8A8_UNORM && f != VK_FORMAT_B8G8R8A8_SRGB) return;
++    u32 w = 0, h = 0;
++    const void* data = visari_hud(&w, &h, rgba, 0);
++    if (!data || !w || !h || w + 12 > s_vk.sc_extent.width || h + 12 > s_vk.sc_extent.height) return;
++    const VkDeviceSize size = (VkDeviceSize)w * h * 4;
++    if (!s_vk.hud.buf && vk_create_host_buffer(&s_vk.hud, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
++        vk_destroy_buffer(&s_vk.hud);
++        return;
++    }
++    if (!s_vk.hud.coherent || size > s_vk.hud.size) return;
++    memcpy(s_vk.hud.ptr, data, size);
++    VkMemoryBarrier order = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT };
++    pvkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                          0, 1, &order, 0, NULL, 0, NULL);
++    VkBufferImageCopy region = {
++        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++        .imageOffset = {12, 12, 0}, .imageExtent = {w, h, 1}
++    };
++    pvkCmdCopyBufferToImage(cb, s_vk.hud.buf, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++}
++
+ /* Blit the offscreen target into the next swapchain image and present it. */
+ static void vk_present_window(void)
+ {
+@@ -2203,6 +2238,7 @@ static void vk_present_window(void)
+     pvkCmdBlitImage(cb, s_vk.color.img, VK_IMAGE_LAYOUT_GENERAL,
+                     s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &blit, VK_FILTER_LINEAR);
++    vk_window_hud(cb, s_vk.sc_images[idx]);
+     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+     b.dstAccessMask = 0;
+     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+@@ -5185,6 +5221,10 @@ int rsx_vulkan_backend_pump_messages(void)
+     while (SDL_PollEvent(&e)) {
+         if (e.type == SDL_QUIT) quit = 1;
+         else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) quit = 1;
++        else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_F3 && visari_hud)
++            visari_hud(NULL, NULL, 0, 1);
++        else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_F4 && visari_hud)
++            visari_hud(NULL, NULL, 0, 2);
+     }
+     cellPadUpdateSdlKeyboard();
+     return quit ? -1 : 0;

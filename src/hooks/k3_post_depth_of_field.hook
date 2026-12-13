@@ -1,0 +1,51 @@
+sha256 5bf07d01c2a282c59563d23e9006183e5b5b61e7b8e8994fec300e79080b25b6
+@@ 3 0
+#define K3_DOF_KERNEL
+#include "../k3_post_upsample/upsample.h"
+#include "dof_avx2.h"
+unsigned visari_dof_shift(void);
+@@ 5 0
+void k3_post_trace_enter(const spu_context* ctx, uint32_t signature);
+void k3_post_trace_return(const spu_context* ctx, uint32_t signature);
+
+@@ 6 0
+        k3_post_trace_enter(ctx, 0x43527002u);
+        dof_radius_shift = visari_dof_shift();
+@@ 101 0
+        k3_post_trace_return(ctx, 0x43527002u);
+@@ 139 0
+        k3_post_trace_return(ctx, 0x43527002u);
+@@ 2394 0
+        dof_adjust_radius(&ctx->gpr[43]);
+@@ 2467 0
+        if (dof_begin(ctx)) return;
+@@ 2584 0
+        dof_batch(ctx);
+@@ 2593 0
+        dof_adjust_radius(&ctx->gpr[43]);
+@@ 2670 0
+        if (dof_begin(ctx)) return;
+@@ 2855 0
+        UP_RUN(5668);
+@@ 2879 1
+        ctx->gpr[54] = dof_fi(ctx->gpr[39], ctx->gpr[45]);
+@@ 2882 1
+        ctx->gpr[53] = dof_fi(ctx->gpr[38], ctx->gpr[46]);
+@@ 2894 1
+        ctx->gpr[58] = dof_fi(ctx->gpr[72], ctx->gpr[73]);
+@@ 2904 1
+        ctx->gpr[78] = dof_fi(ctx->gpr[65], ctx->gpr[62]);
+@@ 2994 0
+        UP_RUN(5668);
+@@ 3018 1
+        ctx->gpr[54] = dof_fi(ctx->gpr[39], ctx->gpr[45]);
+@@ 3021 1
+        ctx->gpr[53] = dof_fi(ctx->gpr[38], ctx->gpr[46]);
+@@ 3033 1
+        ctx->gpr[58] = dof_fi(ctx->gpr[72], ctx->gpr[73]);
+@@ 3043 1
+        ctx->gpr[78] = dof_fi(ctx->gpr[65], ctx->gpr[62]);
+@@ 3111 0
+        UP_RUN(5830);
+@@ 3172 0
+        UP_RUN(5830);

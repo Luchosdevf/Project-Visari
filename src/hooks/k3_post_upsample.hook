@@ -1,0 +1,30 @@
+sha256 d64e2a8c53e3b3fe910269e95e25ab35f7af194ea724087a0aed47e5a57585f9
+@@ 3 0
+#include "upsample.h"
+#include "tile.h"
+@@ 5 0
+void k3_post_trace_enter(const spu_context* ctx, uint32_t signature);
+void k3_post_trace_return(const spu_context* ctx, uint32_t signature);
+
+@@ 6 0
+        k3_post_trace_enter(ctx, 0x431E3A02u);
+@@ 101 0
+        k3_post_trace_return(ctx, 0x431E3A02u);
+@@ 139 0
+        k3_post_trace_return(ctx, 0x431E3A02u);
+@@ 1826 0
+        tile_check check = tile_begin(ctx);
+@@ 1848 0
+        tile_verify(ctx, check);
+@@ 2084 0
+        if (up_blend_prefix(ctx,1,k3_post_upsample_spu_func_00004DD0)) return;
+@@ 2238 0
+        if (up_blend_prefix(ctx,0,k3_post_upsample_spu_func_00004F40)) return;
+@@ 2528 0
+        UP_RUN(5368);
+@@ 2669 0
+        UP_RUN(5368);
+@@ 2864 0
+        UP_RUN(5668);
+@@ 3009 0
+        UP_RUN(5668);

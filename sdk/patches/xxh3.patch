@@ -1,0 +1,45 @@
+diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
+index dc65d4f..ecf0122 100644
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -1086,15 +1086,26 @@ static void eng_deswizzle_3d_slice(u8* dst, const u8* src, u32 w, u32 h, u32 d,
+                    src + (size_t)rsx_swizzle_offset_3d(x, y, z, lw, lh, ld) * bpp, bpp);
+ }
+ 
+-/* One hash per cached texture per presented frame. Word-at-a-time FNV over
+- * the whole span is deliberately cheap: this is a mutation detector, not a
+- * content id (rsx_live_draw.c:2002-2026). */
++/* Full-span mutation detector. The cache lives only for this engine
++ * instance, so select the algorithm once before populating it. */
++#ifdef PS3_RSX_HAVE_XXH3
++#include <xxhash.h>
++static int s_texhash_xxh3;
++#endif
+ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+                                     int* readable)
+ {
+     const uint64_t start = rsx_profile_start();
+     const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
+     if (!src) { *readable = 0; return 0; }
++#ifdef PS3_RSX_HAVE_XXH3
++    if (s_texhash_xxh3) {
++        const u64 result = XXH3_64bits(src, span);
++        *readable = 1;
++        rsx_profile_end(RSX_PROFILE_TEXTURE_FULL_HASH, span, start);
++        return result;
++    }
++#endif
+     u64 hash = 1469598103934665603ull;
+     u32 i = 0;
+     for (; i + 8 <= span; i += 8) {
+@@ -3550,6 +3561,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
+     g.height = height ? height : 720;
+     { const char* e = getenv("PS3RECOMP_ENG_TEXHASH_FULL");
+       s_texhash_full_always = e && *e && strcmp(e, "0") != 0; }
++#ifdef PS3_RSX_HAVE_XXH3
++    const char* xxh3 = getenv("PS3_RSX_XXH3");
++    s_texhash_xxh3 = !xxh3 || !strcmp(xxh3, "1");
++#endif
+     const char* texture_index = getenv("PS3_RSX_TEXTURE_INDEX");
+     g.texture_index = !texture_index || strcmp(texture_index, "0") != 0;
+     const char* pipeline_index = getenv("PS3_RSX_PIPELINE_INDEX");

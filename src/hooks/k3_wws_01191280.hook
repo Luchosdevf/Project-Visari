@@ -1,0 +1,14 @@
+sha256 9cdbe8a37cd694c280aaddddda096e9dba12869b55d4592093d6946e75a337da
+@@ 3 0
+#include "ps3emu/ps3_ftrace.h"
+void k3_post_link_written(void);
+@@ 283 1
+        {
+            const uint64_t begin = PS3_FT_ON() ? ps3_ft_now() : 0;
+            spu_wrch(ctx, MFC_Cmd, ctx->gpr[17]);
+            const uint64_t completed = begin ? ps3_ft_now() : 0;
+            k3_post_link_written();
+            if (begin)
+                ps3_ft_span(PS3_FT_FIFO_PUT, spu_ls_read32(ctx, 0x1C8),
+                            ctx->gpr[4]._u32[0], 0x4226ac02u, begin, completed);
+        }

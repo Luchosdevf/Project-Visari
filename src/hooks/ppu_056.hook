@@ -1,0 +1,9 @@
+sha256 5340e25b5572ec5d3577ea12c3de9c3268f0d697bc583c44d65b754247f4c088
+@@ 19862 1
+void k3_guest_run_fibers(ppu_context* ctx) {
+@@ 20026 1
+void k3_guest_yield_fiber(ppu_context* ctx) {
+@@ 20332 1
+void k3_guest_restore_fiber(ppu_context* ctx) {
+@@ 20410 1
+void k3_guest_enter_fiber(ppu_context* ctx) {

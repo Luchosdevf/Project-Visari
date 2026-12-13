@@ -1,0 +1,12 @@
+sha256 b1e052585c6e74d8ab6433f32f7a6f7b6c1e3ab52ea6a5eabe0b2fc39c44d501
+@@ 3 0
+#define K3_TRANSPOSE_KERNEL
+#include "../k3_post_upsample/upsample.h"
+@@ 6107 0
+        UP_RUN(6C30);
+@@ 6142 0
+        UP_RUN(6C30);
+@@ 6239 0
+        UP_RUN(6DA8);
+@@ 6394 0
+        UP_RUN(6DA8);

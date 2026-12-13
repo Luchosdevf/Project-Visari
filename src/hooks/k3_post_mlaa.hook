@@ -1,0 +1,44 @@
+sha256 aadeb0c470636ce2975ffddc140ae3756adb6e95b10ddc37c2065e3d435ddb1d
+@@ 3 0
+#define K3_MLAA_KERNEL
+#include "../k3_post_upsample/upsample.h"
+void k3_post_trace_enter(const spu_context*, uint32_t);
+void k3_post_trace_return(const spu_context*, uint32_t);
+@@ 6 0
+        k3_post_trace_enter(ctx, 0x42AADE02u);
+@@ 101 0
+        k3_post_trace_return(ctx, 0x42AADE02u);
+@@ 139 0
+        k3_post_trace_return(ctx, 0x42AADE02u);
+@@ 8125 0
+        MLAA_CONTINUE(7938, 1);
+@@ 8288 0
+after_7938:
+@@ 8560 0
+        MLAA_CONTINUE(7938, 1);
+@@ 8723 0
+after_7938:
+@@ 10962 0
+        MLAA_CONTINUE(9340, 2);
+@@ 11119 0
+after_9340:
+@@ 11131 0
+        MLAA_CONTINUE(9340, 2);
+@@ 11288 0
+after_9340:
+@@ 11365 0
+        MLAA_CONTINUE(96C8, 2);
+@@ 11516 0
+after_96C8:
+@@ 11520 0
+        MLAA_CONTINUE(96C8, 2);
+@@ 11671 0
+after_96C8:
+@@ 12007 0
+        MLAA_CONTINUE(9C80, 2);
+@@ 12049 0
+after_9C80:
+@@ 12267 0
+        MLAA_CONTINUE(9C80, 2);
+@@ 12309 0
+after_9C80:

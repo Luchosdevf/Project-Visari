@@ -1,0 +1,27 @@
+sha256 e9e382d4f4f78fd61cb97b86b3750088b7b04691e33db84cc3b6a0652e09fd51
+@@ 3 0
+#include "../k3_post_upsample/upsample.h"
+void k3_post_trace_enter(const spu_context*, uint32_t);
+void k3_post_trace_return(const spu_context*, uint32_t);
+@@ 6 0
+        k3_post_trace_enter(ctx, 0x438F7002u);
+@@ 101 0
+        k3_post_trace_return(ctx, 0x438F7002u);
+@@ 139 0
+        k3_post_trace_return(ctx, 0x438F7002u);
+@@ 2506 0
+        UP_RUN(5330);
+@@ 2585 0
+        UP_RUN(5330);
+@@ 2754 0
+        UP_RUN(55C8);
+@@ 2841 0
+        UP_RUN(55C8);
+@@ 3018 0
+        UP_RUN(5880);
+@@ 3107 0
+        UP_RUN(5880);
+@@ 3246 0
+        UP_RUN(5AA8);
+@@ 3341 0
+        UP_RUN(5AA8);

@@ -1,0 +1,26 @@
+sha256 d338a82cbc5ffb68d99b10cb9d006a9aead60c716c78c7ad30aa0924057993c2
+@@ 3 0
+#include "ps3emu/ps3_ftrace.h"
+
+/* PB.Geometry inserts up to sixteen descriptors per conditional store.
+ * Compare the private reservation snapshot, never reread the shared queue. */
+static inline void trace_gfx_commit(const spu_context* ctx)
+{
+    if (!PS3_FT_ON() || ctx->gpr[36]._u32[0] ||
+        ctx->mfc_eal < 0x11118e00u || ctx->mfc_eal >= 0x1113bf80u) return;
+    const uint64_t now = ps3_ft_now();
+    for (unsigned i = 0; i < 128; i += 8) {
+        const uint32_t ls = (ctx->mfc_lsa & (SPU_LS_MASK & ~127u)) + i;
+        if (memcmp(ctx->resv_line + i, ctx->ls + ls, 8))
+            ps3_ft_span(PS3_FT_WWS_ENQUEUE, 1 + spu_ls_read32(ctx, 0x1c8),
+                        ctx->mfc_eal + i, spu_ls_read32(ctx, ls + 4), now, now);
+    }
+}
+@@ 39869 0
+        trace_gfx_commit(ctx);
+@@ 39887 0
+        trace_gfx_commit(ctx);
+@@ 40019 0
+        trace_gfx_commit(ctx);
+@@ 40042 0
+        trace_gfx_commit(ctx);

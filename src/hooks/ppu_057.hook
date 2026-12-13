@@ -1,0 +1,15 @@
+sha256 2a92171abefc5971e276be402af67253507fdb94529a973d5d22f474018c3055
+@@ 5 0
+#ifdef PS3RECOMP_RSX_VULKAN
+extern "C" int rsx_vulkan_arm_kz3_fxaa(void);
+#endif
+@@ 59792 0
+#ifdef PS3RECOMP_RSX_VULKAN
+        /* Filter the 720p scene copy on the GPU. The caller still queues
+         * the rest of postprocessing and its fence. */
+        if (ctx->lr == 0x001FF748 && !ctx->gpr[4] && !ctx->gpr[5] &&
+            vm_read32(ctx->gpr[3] + 0xA48) == 1280 &&
+            vm_read32(ctx->gpr[3] + 0xA4C) == 720 &&
+            rsx_vulkan_arm_kz3_fxaa())
+            return;
+#endif

@@ -1,0 +1,256 @@
+# Post-processing on Linux
+
+## Checking persistent scene blur
+
+The renderer now publishes the 320×180 R32F depth-derived pass (MAIN
+offset `0x01A1C000` in the captured campaign) before releasing the RSX
+label. Previously the surface publication path only accepted RGBA8. The SPUs
+read stale data, and the 640×360 effects layer obscured the 1280×720 scene.
+R32F requires a byte swap per scalar, independent of the ARGB channel map.
+
+In two diagnostic runs, at verified scene snapshots 60 and 140, the fraction
+of half-resolution source pixels with alpha ≥253 went from 100% in both
+samples to 28.1% and 9.9% respectively. These are separate runs, not
+pixel-locked replays. A clean 720p campaign with the original DoF and MLAA
+confirmed visible detail (40 intervals, 7.505 RSX flips/s, 133.24 ms mean,
+155.21 ms p95, 167.92 ms p99, no dropped events). This is a correctness
+check, not a speedup claim.
+
+F4 cycles the radius used for the 36-tap depth-of-field gather. The setting
+is latched once per job; allow a complete new frame after a change. Compare
+the same static scene using distant geometry and close edges, not HUD text.
+The default is 100%. At 50% the radius is shifted right by one; at 0% the
+original zero-radius path selects the source pixels. Only the extracted
+radius changes, not the stored alpha, the subsequent composition or DMA.
+If disabling the gather makes no difference, inspect the intermediate
+buffers, motion blur and upsampling before attributing the issue to DoF.
+
+Eight archived campaign rows had the same input radius byte (75) in all
+1,248 samples. These are adjacent startup samples, not evidence that an
+entire multiplayer scene uses constant depth. `python3 tests/test_dof.py
+<fixture-dir>/5248-*.ls` compares the lifted and SIMD gather at all three
+settings and checks the zero-radius result against the source pixels.
+
+## What releases Gfx.Post.Unlock?
+
+Run `python3 profiling/post_dependency.py 100 build/captures/warm-integrated-resume`
+on a [campaign capture](performance.md). In this BCUS98234 1.00 trace,
+97 waits could be matched to `Unlock` (`4226AC02`). For each queue entry,
+the profiler checks the preceding 8-byte slot in the same enqueue lifetime,
+matches the committed decrement to the barrier counter, then follows selection,
+entry, the actual PUT to the parked FIFO link and consumer resumption.
+
+| Boundary | Median |
+| --- | ---: |
+| RSX parked until resumption | 28.441 ms |
+| Parked until worker selection | 26.570 ms |
+| Counter reaches zero to barrier retirement | 3 µs |
+| Barrier retirement to worker selection | 1 µs |
+| Selection to entry / entry to PUT | 10 / 10 µs |
+| PUT duration | below reporting precision |
+| PUT completion to consumer resumption | 1.991 ms |
+
+The adjacent barrier used `1484E460` in 97/97 matches. The last dispatch
+seen on the worker committing zero was Upsample in 96 cases and WWS
+`01204800` in one. Matching the body return on the decrementing worker,
+within its last `jm_post` dispatch, confirmed all 96 Upsample cases with a
+median of 6 µs from return to zero. The last observed Upsample return preceded Unlock entry
+by a median 21 µs. These are observations, not fixed addresses to bypass.
+The FIFO must wait for the producer, including the final guest-visible writes.
+The wake-up delay after publication is distinct from the cost of the PUT.
+The frame clock normally sleeps for 4 ms between drains. Earlier matched
+40-interval runs with `PS3_K3_POST_WAKE=1` cut median post-PUT latency from
+2,012 to 16 µs (40 and 38 matched waits) but only changed throughput from
+5.438 to 5.446 flips/s. The signal remains optional.
+
+Five workers ran post bodies concurrently at peak. Of the pre-selection
+window, 11.981 ms per link had no instrumented body active. This includes
+unclassified work and is not a measurement of idle cores. Upsample occupied
+4.133 ms and depth of field 2.902 ms per link. Whole-window aggregate CPU
+per interval was 40.15 ms for MLAA, 19.14 for motion blur, 16.87 for depth
+of field, 12.03 for Upsample, 4.11 for vignette and 2.31 for horizontal blur.
+The trace also identifies vertical blur and transpose. CPU across workers,
+wall occupancy and independent medians cannot be added.
+
+## Native boundaries
+
+[Guerrilla's SPU case study](https://guerrilla-games.com/media/News/Files/GDC09-vanderLeeuw-KZ2SPUsCaseStudy.pdf)
+describes low-resolution RSX buffers in XDR and SPU post-processing in
+Killzone 2. The [rendering notes](https://www.guerrilla-games.com/media/News/Files/GDC09_Valient_Rendering_Technology_Of_Killzone_2_Extended_Presenter_Notes.pdf)
+explain why out-of-order display-list construction still requires fences
+before reusing a block. These are architectural references, not evidence
+for a particular Killzone 3 counter. The public Project Helghast code
+reviewed here targets Killzone 3:
+[job registration](https://github.com/undecuple/project-helghast/blob/150d0d907b31aea3c371322e8b19276875c65969/port/spu/kz3_native_jobs.c),
+[row kernels](https://github.com/undecuple/project-helghast/blob/150d0d907b31aea3c371322e8b19276875c65969/port/spu/kz3_native_post.c)
+and [DoF](https://github.com/undecuple/project-helghast/blob/150d0d907b31aea3c371322e8b19276875c65969/port/spu/kz3_native_dof.c).
+Their job boundaries and differential replay are useful references. Visari
+derives loop shapes from its own revision and checks all registers and local
+store, including temporaries. Existing AVX2 DoF batching and saturated blend
+run on the owning worker. No frame copy or nested worker pool is required.
+
+The experimental resident Vulkan path gathers 96 tiles. It currently needs
+4,768,128 input bytes versus 3,686,400 bytes for the composed scene, still
+publishes the CPU result through MFC and dispatches after Unlock. Earlier
+40-interval captures measured 39.27 ms of Unlock waiting with AVX2 blending
+and 39.53 ms with scene compute added. This does not justify migrating more
+work across the CPU/GPU boundary until guest readers can be accounted for.
+
+### Checking DMA lifetimes
+
+For a separate diagnostic capture, set `PS3_FTRACE_MEMORY=12910400:13800000`
+and use `python3 profiling/post_memory.py <capture> 12`. This range is
+specific to the observed scene. Instrumentation adds overhead; do not use
+these traces as throughput controls. The profiler distinguishes NV0039
+source reads from destination writes, handles overlapping rows read-first
+and tracks recorded atomic line commits separately.
+
+Reanalysis of `event-copymap` found 135,804 Upsample-tagged PUTs in 12
+intervals. For the 1280×720 target, all 44,236,800 bytes went first to a
+texture lookup, then to a recorded NV0039 overwrite. The median time from
+the final scene PUT to Unlock was 40.95 µs. The observation does not cover
+PPU reads, copies whose destination is outside the trace range, or events
+not instrumented by the recording build. The resident LS signature may
+also differ from the consumer of a prefetched buffer. Keep guest publication
+and reservation notifications intact.
+
+## Single-source byte shuffles
+
+Experiment `a07c1be` (reverted in `fe75bbf`): when both operands of SPU
+`SHUFB` are the same register, selector bit 4
+cannot change the source. `up_shuffle_one` uses one `PSHUFB` for the data,
+adjusts byte order within each word and adds the special selector bytes
+derived from a zero vector. This extends the MLAA specialization to the
+dynamic-mask Upsample, depth-of-field and motion-blur loops. It does not
+change two-source permutations, fixed masks, DMA or the job scheduler.
+
+```sh
+python3 tests/test_trio.py
+python3 tests/test_blurs.py motion_blur depth_of_field mlaa
+python3 tests/test_dof.py
+python3 tests/test_upsample_replay.py /path/to/private/fixtures
+```
+
+The checks cover all 256 selector values, both conversion settings for DoF
+and motion blur, 6,144 Upsample register/local-store comparisons and 1,024
+complete gather rows. Replay checks eight captured states per loop; the
+timed region excludes copying and verification. In one before/after run
+the generic `5368` batch took 4.94 / 4.55 µs and `5668` took 2.33 / 2.12 µs.
+These small batches measure local arithmetic, not frame throughput.
+
+| Warm capture | Flips/s | Mean / p95 / p99 ms | 1% low | FIFO CPU / links ms | GPU ms / busy | Draws |
+| --- | ---: | --- | ---: | --- | --- | ---: |
+| `post-reference40` | 7.359 | 135.88 / 149.87 / 159.37 | 6.27 | 70.194 / 30.061 | 20.844 / 22.2% | 1,305.2 |
+| `post-shuffle40-resume` | 7.386 | 135.40 / 151.59 / 176.46 | 5.67 | 70.927 / 28.734 | 21.011 / 22.4% | 1,305.2 |
+
+Both runs had 7,160 Upsample, 3,840 DoF and 2,560 motion-blur jobs with
+no trace or CPU sample losses. Their aggregate CPU per interval changed
+from 12.42 / 18.93 / 20.53 to 12.55 / 18.79 / 20.31 ms respectively.
+The 0.48 ms mean difference is inconclusive. The slowest variant interval
+included a 35.38 ms LightProbes wait, so the p99 regression cannot be
+attributed solely to the new permutation. Keep the original path.
+
+## Locating the remaining post work
+
+`profiling/post_dependency.py` partitions the wall time with no traced post
+body active at each dispatch boundary. In `warm-integrated-resume` the
+largest such category followed `43C3F002` (2.555 ms/link). In the two
+shorter captures it accounted for 2.246 and 2.484 ms/link. This is a
+search hint, not a measurement of execution. Of the CPU samples in named
+functions of this overlay in `post-reference40`, 215 of 217 landed in
+`5610`. The job's visual effect has not been independently identified.
+
+The new hook records entry at `4030` and both restored returns, checking
+the worker's signature, stack and guest link via the WWS tracing helpers.
+`post-body40` recorded 40 complete jobs (2.83 ms CPU per interval,
+2.168 ms wall occupancy per matched link). This build predates Zen 3
+specialization of this translation unit; use a same-binary control below
+to isolate the new loop.
+Inside `5610`, the loop at `5A60` performs 209 local-store reads, 240
+integer multiply or multiply-add operations, 48 float-to-integer conversions
+and five vector stores per iteration. The first trip through the test at
+`711C` can skip it entirely. The native path starts only on the back edge,
+checks private LS ownership, preserves access order and restores MXCSR.
+It keeps the separate trampoline and every channel operation outside the loop.
+
+`python3 tests/test_blurs.py k3_wws_01184580` checks one million signed
+conversion lanes against `spu_cflts`, including overflow and exponent 255,
+then compares all registers and LS bytes for 512 synthetic rows with
+random selectors, wrapped writes and varying iteration counts. One run
+measured 42.866 ms lifted and 27.497 ms native thread CPU for the batch,
+excluding state copies and comparison. This is a synthetic test, not a
+campaign speedup.
+
+### Same-binary comparison
+
+With `K3_ZEN3_POST=ON`, set `PS3_K3_POST_5A60=0` for the lifted loop or
+`1` for the native loop. Both modes use the same compiler target. Use
+separate capture directories and a fixed private SPIR-V cache:
+
+```sh
+for mode in 0 1; do
+    capture="build/captures/post-5a60-ab$mode"
+    PS3_K3_POST_5A60=$mode python3 profiling/campaign.py "$capture" \
+        --qa .local/qa --prime "$PRIME" -n 40 --cpu --tmp-hdd1 || break
+    python3 profiling/post_dependency.py 40 "$capture"
+done
+python3 profiling/campaign_table.py build/captures/post-5a60-ab{0,1}
+```
+
+| Metric, 40 warm intervals | `post-5a60-ab0` | `post-5a60-ab1` |
+| --- | ---: | ---: |
+| Complete jobs | 40 | 40 |
+| Job CPU mean / median / p95 (ms) | 2.841 / 2.682 / 4.036 | 1.500 / 1.273 / 2.346 |
+| Job wall occupancy per matched link (ms) | 2.505 | 1.234 |
+| Median parked time (37 matches each, ms) | 20.327 | 20.317 |
+| Median PUT completion to resumption (ms) | 2.320 | 2.452 |
+| RSX flips/s / 1% low | 7.298 / 6.19 | 7.510 / 6.42 |
+| Mean / p95 / p99 (ms) | 137.02 / 152.35 / 161.66 | 133.15 / 150.09 / 155.87 |
+| FIFO wall / thread CPU / link waits (ms) | 101.741 / 70.164 / 31.624 | 98.324 / 68.733 / 31.150 |
+| GPU command buffers (ms) / busy | 20.879 / 22.1% | 20.949 / 20.8% |
+| Draws per interval | 1,304.2 | 1,306.5 |
+| Submit / host fence / NV0039 (ms) | 6.997 / 30.863 / 1.478 | 7.147 / 29.059 / 1.376 |
+| Present finish (ms) / host presents | 0.758 / 68 | 0.772 / 68 |
+| Links ≥90 ms / lost trace events / lost CPU samples | 0 / 0 / 0 | 0 / 0 / 0 |
+
+The same five worker slots shared these jobs over the run, one job per
+interval on average. CPU sampling confirmed execution inside `up_5A60`
+only in the enabled capture. The control had one major fault on a render
+device mapping in interval 39, not the slowest interval. The enabled run
+had none. The 47% drop in job CPU is much clearer than the change in
+frame rate: the median Unlock wait barely moved and fence waits varied.
+
+### Sustained check and decision
+
+The 100-interval pair reversed the order (native first). All four captures
+used build ID `5664dfb68a4631f390ba3e9815d1fde9880bfadc`, guarded stacks,
+the same warm SPIR-V seed and temporary HDD1. Each long capture recorded
+exactly one `01184580` body per interval, distributed across five workers.
+
+| Metric, 100 warm intervals | `post-5a60-long0` | `post-5a60-long1` |
+| --- | ---: | ---: |
+| Job CPU mean / median / p95 (ms) | 2.510 / 2.136 / 4.101 | 1.516 / 1.354 / 2.214 |
+| Job wall occupancy per matched link (ms) | 2.236 | 1.368 |
+| Median parked time (96 matches each, ms) | 28.435 | 28.449 |
+| Median PUT completion to resumption (ms) | 1.470 | 1.871 |
+| Unlock wait per interval (ms) | 27.98 | 26.92 |
+| RSX flips/s / 1% low | 7.224 / 5.61 | 7.300 / 5.70 |
+| Mean / p95 / p99 (ms) | 138.42 / 164.85 / 176.00 | 136.99 / 159.66 / 171.83 |
+| FIFO wall / thread CPU / link waits (ms) | 101.188 / 74.581 / 33.285 | 100.944 / 74.190 / 32.233 |
+| GPU command buffers (ms) / busy | 20.163 / 21.0% | 20.222 / 21.1% |
+| Draws per interval | 1,519.3 | 1,522.3 |
+| Submit / host fence / NV0039 (ms) | 7.106 / 27.144 / 1.373 | 7.146 / 26.938 / 1.348 |
+| Present finish (ms) / host presents | 0.817 / 176 | 0.800 / 173 |
+| Links ≥90 ms / lost trace events / lost CPU samples | 0 / 0 / 0 | 0 / 0 / 0 |
+| Major fault samples | 0 | 3 |
+
+The native job used **39.6% less CPU** and occupied 0.868 ms less of each
+matched link on average. The full interval improved by 1.43 ms in this
+pair. The median parked time remained essentially unchanged. The writer
+average includes all intervals and is not the median over matched waits.
+These measurements support keeping the faster arithmetic, not skipping
+the barrier or claiming a fixed frame-rate gain across scenes.
+
+Linux now selects the native path in Zen 3 post builds. Set
+`PS3_K3_POST_5A60=0` to compare with the original, or configure
+`-DK3_ZEN3_POST=OFF` to exclude the specialization at build time.

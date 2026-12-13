@@ -1,0 +1,170 @@
+# Campaign and Botzone measurement notes
+
+The reported interactive campaign reference is approximately **5.5 FPS**.
+The tables below instead count **decoded RSX flips** in instrumented,
+headless Vulkan runs on the [test machine](../README.md#test-environment).
+They do not measure X11 presentation latency, monitor refreshes or player input.
+Numbers are individual observations; differences between runs are not error bars.
+
+## Reproduce a capture
+
+Use a separate no-video disc view and a copy of a locally prepared HDD0 that
+reaches the campaign with the expected menu state. A fresh save or a different
+language, prompt or loading time may invalidate the timed route. No save or
+shader cache is distributed.
+
+```sh
+python3 tools/disc_view.py "$DISC" .local/qa/disc
+cp -a /path/to/private-hdd0-template .local/qa/hdd0
+python3 profiling/campaign.py build/captures/cold --qa .local/qa --cold -n 40
+python3 profiling/campaign.py build/captures/warm --qa .local/qa \
+    --prime build/captures/cold/spirv -n 40
+python3 profiling/campaign_table.py build/captures/cold build/captures/warm
+```
+
+Use a new capture name each time. The script copies HDD0, creates an isolated
+HDD1 and forces headless Vulkan. `--tmp-hdd1` uses scratch space on `/dev/shm`
+instead of the filesystem. Timed pad input is confined to this QA workflow.
+`--cold` starts empty application and Mesa shader caches and disables
+prewarming. It does not evict the system file cache. For warm comparisons
+use the same populated `--prime` directory, executable settings, scene and
+HDD template. The profiler records the mode, binary identity and trace data.
+
+`--cpu` requests per-thread `perf_event_open` sampling and major page-fault
+addresses. Availability depends on Linux permissions. `K3_SAMPLE_TEXT=1`
+also records executable mappings that acquired present pages. These are
+candidate pages, not proof of execution or disk I/O. Only symbolize a capture
+using its own executable. `profiling/vk_sync.py`, `campaign_brief.py` and
+`worker_window.py` accept the interval count followed by capture directories.
+
+In campaign the first flip after the eighth NV0039 transfer is the start
+marker. Botzone additionally waits for the deployment window below. N+1
+distinct flips give N intervals. The timed harness terminates the process
+after the trace is written; this is not a normal game exit. Reject incomplete
+traces or an unexpected route. Keep stalls in the distribution. At 40 or 100
+intervals, the 1% low describes **one sample**. Start with 40 and repeat
+promising changes at 100 or more.
+
+## Offline Botzone and depth packing
+
+Run `python3 profiling/campaign.py build/captures/bots --qa .local/qa
+--botzone --tmp-hdd1 --cpu -n 100` with the prepared profile. Verify
+`route.ppm` manually: the timed route expects Corinth Highway, Warzone,
+eight Recruit bots and deployment before the 175 s trace window. Button
+acknowledgements alone cannot verify deployment. Spawn and objectives vary.
+
+With `PS3_RSX_VECTOR_Z16=0` versus the AVX2 path (now enabled on supported
+CPUs), depth packing fell from 4.290 to 1.992 ms in Botzone and 7.049 to
+3.764 ms in campaign over 100 intervals each. Botzone mean/p95/p99 went
+from 135.63/161.32/170.14 to 133.60/148.32/152.03 ms, but draws differed
+(1004 vs 1098). A separate 40-interval AVX2 run included a 638.68 ms
+interval. Campaign went from 139.35/166.80/180.95 to 136.70/160.84/165.09 ms.
+The vector conversion matched the scalar reference for 2,068,480 pixels.
+
+## Full texture checks
+
+With libxxhash available, the engine uses XXH3-64 for the in-memory full
+texture mutation check. `PS3_RSX_XXH3=0` selects word FNV. The sparse
+check, check frequency, texture spans and upload rules are unchanged.
+Eight Vulkan fixtures matched byte for byte on cold and warm runs.
+
+Warm headless runs, 100 intervals each, zero dropped trace events:
+
+| Route / hash | MiB checked/frame | Check ms | Mean/p95/p99 ms | RSX flips/s | 1% low | Draws/frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Campaign FNV | 43.89 | 6.129 | 136.02/162.64/170.37 | 7.352 | 5.79 | 1522.0 |
+| Campaign XXH3 | 43.89 | 3.705 | 134.61/160.97/167.46 | 7.429 | 5.83 | 1520.7 |
+| Botzone XXH3 | 48.37 | 3.969 | 143.63/163.61/167.08 | 6.962 | 5.74 | 1886.6 |
+| Botzone FNV | 41.80 | 5.868 | 128.05/147.49/161.58 | 7.809 | 5.94 | 924.5 |
+
+The Botzone objectives and views differed, so only the check cost per MiB
+is informative here. The first FNV Botzone attempt reached deployment but
+recorded zero flips in the trace window; the table uses its retry.
+
+## Selected measurements
+
+### SPU interpreter handoff, warm caches
+
+The following matched runs used guarded fiber stacks, temporary HDD1,
+`PS3_RSX_VERTEX_BATCH=1`, `PS3RECOMP_VK_REUSE_READBACK=1` and
+`PS3_SPU_IMAGE_CACHE=1`. These were overrides at the time and are now Linux
+defaults. Set each to `0` to restore its reference path. Both
+builds decoded operands on use. Only `K3_SPU_REJOIN_LIMIT` changed.
+
+| Metric | `warm-zen-inline` (off) | `warm-zen-bound` (on) |
+| --- | ---: | ---: |
+| Intervals | 100 | 100 |
+| RSX flips/s | 6.843 | 7.052 |
+| Mean / p95 / p99 (ms) | 146.14 / 174.59 / 180.86 | 141.80 / 164.48 / 177.11 |
+| 1% low (flips/s) | 5.39 | 5.52 |
+| FIFO wall / thread CPU (ms) | 103.346 / 76.142 | 106.188 / 78.473 |
+| Guest FIFO link wait (ms) | 39.223 | 31.672 |
+| Vulkan command buffers (ms) | 20.092 | 20.240 |
+| Device-wide GPU busy | 21.6% | 22.7% |
+| Draws per interval | 1,517.2 | 1,521.4 |
+| CPU submit / fence wait (ms) | 7.300 / 26.879 | 7.628 / 27.715 |
+| NV0039 transfers (ms) | 1.386 | 1.428 |
+| Present finish (ms) / host presents (total) | 0.752 / 168 | 0.807 / 175 |
+| Link waits ≥90 / ≥250 / ≥1,000 ms | 0 / 0 / 0 | 0 / 0 / 0 |
+| Lost trace events / CPU samples | 0 / 0 | 0 / 0 |
+
+The mean improved by 4.34 ms. Aggregate sampled `spu_lookup` CPU fell from
+30.14 to 11.02 ms per interval. FIFO thread CPU increased, so the whole-frame
+gain should not be attributed to a faster FIFO. Geometry link waiting fell
+from 13.22 to 3.59 ms, while the post-processing unlock wait rose from 25.96
+to 28.09 ms.
+
+The second capture spent 46.659 ms in texture/feedback processing, moved
+25.69 MiB of depth data per interval and spent 7.111 ms packaging depth for
+guest memory. The fence and transfer stages overlap other work. **Do not add
+these timings.** Vulkan timestamps cover measured command buffers. GPU busy
+comes from device-wide Linux sysfs samples, not shader occupancy.
+
+### Integration checks before the post-processing experiments
+
+| Capture | Intervals | Flips/s | Mean / p95 / p99 (ms) | 1% low | FIFO CPU (ms) | Draws/interval |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| `warm-visari` | 100 | 6.616 | 151.14 / 177.79 / 188.03 | 5.27 | 96.246 | 1,520.0 |
+| `warm-staging` (+ readback reuse) | 100 | 6.759 | 147.95 / 178.33 / 187.27 | 5.34 | 90.027 | 1,522.6 |
+| `warm-vertices` (+ vertex batching) | 100 | 6.932 | 144.27 / 173.96 / 181.46 | 5.39 | 77.146 | 1,517.9 |
+| `warm-images` (+ SPU image cache) | 100 | 7.031 | 142.23 / 166.35 / 172.69 | 5.67 | 77.942 | 1,520.9 |
+| `warm-integrated-resume` (defaults) | 100 | 7.153 | 139.80 / 162.31 / 176.99 | 5.65 | 76.180 | 1,519.7 |
+| `cold-integrated` (clean export) | 40 | 6.005 | 166.52 / 329.31 / 596.87 | 1.68 | 110.225 | 1,306.3 |
+
+Reuse reduced depth processing from 10.712 to 6.001 ms. Batching reduced
+vertex preparation from 25.427 to 12.941 ms. The integrated warm run reused
+37.33 MiB of readback storage per interval; this is not a count of bytes
+avoided on the bus. The last two warm rows test the same settings, so their
+difference is not an additional optimization. The shorter cold run checks
+startup and campaign entry only. See [post-processing](post-processing.md)
+for the subsequent experiment.
+
+### Earlier cold-cache comparison
+
+| Capture | N | Flips/s | Mean / p95 / p99 (ms) | 1% low | Draws/interval |
+| --- | ---: | ---: | --- | ---: | ---: |
+| `cold-gfx-reference` | 60 | 4.021 | 248.71 / 441.51 / 755.13 | 1.32 | 1,571.8 |
+| `cold-gfx-default` | 60 | 4.415 | 226.52 / 428.16 / 694.60 | 1.44 | 1,569.3 |
+
+This older comparison combined three graphics overlays with depth-of-field
+batching and offsets. It does not isolate one technique and is not the cold
+counterpart of `warm-zen-bound`.
+
+### Short experiments and stalls
+
+Two 40-interval runs with the same executable accepted 864 KiB of text
+prefetch advice in the second run and measured 136.99 versus 137.26 ms.
+Neither recorded a major fault in the measured window. That result cannot
+establish that prefetch prevents stalls. Additional MLAA kernels reduced
+sampled MLAA CPU from 19.61 to 12.86 ms, but the interval mean was 138.05 ms.
+
+An earlier capture included a 3,691.73 ms interval with a 3,541.75 ms wait on
+a FIFO link. Other traces showed workers blocked in filesystem and page-in
+paths. Moving HDD1 to tmpfs reduced observed blocked file operations without
+improving mean throughput in the matched 100-interval pair (6.171 versus
+6.120 flips/s). Neither a single storage cause nor a universal fix is known.
+
+Comparisons are meaningful within a matched pair. Changing the interval count
+changes the scene mix: the short route often issues about 1,300 draws per
+interval, compared with about 1,520 in the longer route. A 30 FPS budget is
+33.33 ms and a 60 FPS budget is 16.67 ms. Both remain targets.

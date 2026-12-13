@@ -1,0 +1,56 @@
+diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
+index ee33beb..dc65d4f 100644
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -693,13 +693,14 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+ 
+ /* ---- coherence with guest memory around 2D transfers ------------------- */
+ 
+-/* Bytes per pixel of a surface a 2D transfer can touch: A8R8G8B8, and the
++/* Bytes per pixel of a surface a 2D transfer can touch: A8R8G8B8, R32F and the
+  * FP16 RGBA target an HDR pass renders into (Twisted Metal copies its bloom
+  * out of one for the SPU post-FX). 0 for any other format. */
+ static u32 eng_transfer_bpp(rsx_be_format fmt)
+ {
+     switch (fmt) {
+     case RSX_BE_FMT_R8G8B8A8:      return 4u;
++    case RSX_BE_FMT_R32F:          return 4u;
+     case RSX_BE_FMT_R16G16B16A16F: return 8u;
+     default:                       return 0u;
+     }
+@@ -847,7 +848,16 @@ static int eng_read_surface_to_guest_impl(const eng_surface* s, u32 xb, u32 y,
+         u8* dst = (u8*)eng_guest_ptr(NULL, s->location, offset + r * s->pitch, bytes);
+         if (!dst) return 0;
+         u8* src = rows + (size_t)r * n * bpp;
+-        if (bpp == 8u) {
++        if (s->fmt == RSX_BE_FMT_R32F) {
++            /* One big-endian float, not four ARGB components. Preserve
++             * every bit, including signed zero and NaN payloads. */
++            for (u32 c = 0; c < n; ++c) {
++                u32 word;
++                memcpy(&word, src + c*4, 4);
++                word = __builtin_bswap32(word);
++                memcpy(src + c*4, &word, 4);
++            }
++        } else if (bpp == 8u) {
+             /* R,G,B,A halves, each stored big-endian: the layout
+              * rsx_texture_decode reads W16_Z16_Y16_X16_FLOAT from. */
+             for (u32 c = 0; c < n * 4u; c++) {
+@@ -1496,13 +1506,14 @@ static int eng_format_reinterprets_rgba8(u32 base_fmt)
+     }
+ }
+ 
+-/* Store a colour surface into guest memory, A,R,G,B per pixel at its own
+- * pitch. Returns 0 when it cannot, and the caller samples as before. */
++/* Publish ARGB or big-endian R32F at guest pitch before label release.
++ * K3's SPU focus calculation consumes the scalar depth pass in MAIN. */
+ static int eng_surface_to_guest(u32 slot)
+ {
+     eng_surface* s = &g.surfaces[slot];
+     if (!s->guest_dirty) return 1;
+-    if (s->fmt != RSX_BE_FMT_R8G8B8A8 || s->pitch < s->w * 4u || !g.be->readback)
++    if ((s->fmt != RSX_BE_FMT_R8G8B8A8 && s->fmt != RSX_BE_FMT_R32F) ||
++        s->pitch < s->w * 4u || !g.be->readback)
+         return 0;
+     if (!eng_read_surface_to_guest(s, 0, 0, s->w * 4u, s->h)) return 0;
+     s->guest_dirty = 0;

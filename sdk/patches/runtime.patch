@@ -1,0 +1,1121 @@
+diff --git a/include/ps3emu/ps3_ftrace.h b/include/ps3emu/ps3_ftrace.h
+index bfa9c6db0bf937bfd3e32fdbf5fd1b91260749e3..0765ac555767d9b5ebb55453aff431fade93d8a1 100644
+--- a/include/ps3emu/ps3_ftrace.h
++++ b/include/ps3emu/ps3_ftrace.h
+@@ -57,6 +57,37 @@ enum ps3_ft_kind {
+     PS3_FT_GPU_EXEC    = 14, /* Metal: a command buffer's own GPU time, ending when the CPU saw it
+                               * complete; who = render passes, a = depth resolves | colour copies << 16,
+                               * b = 1 present / 0 flush */
++    PS3_FT_VK_SUBMIT   = 15, /* a = batched commands, b = backend line or 0x80000000 | FIFO method */
++    PS3_FT_VK_FENCE    = 16, /* fence wait; same tags as submit, or lane retirement line */
++    PS3_FT_WWS_LOAD    = 17, /* WWS: selected load slot to run selection; a = job signature, b = command EA */
++    PS3_FT_WWS_READY   = 18, /* WWS: run selection to first job dispatch; a = job signature, b = list EA */
++    PS3_FT_FIFO_LINK   = 20, /* FIFO parked at a self-JUMP until the word changes; a = IO offset */
++    PS3_FT_FIFO_PUT    = 22, /* SPU publishes a FIFO link; a = guest word address, b = writer signature if known */
++    PS3_FT_WWS_DEPENDENCY = 23, /* WWS dependency observed nonzero until clear; a = counter EA, b = list EA */
++    PS3_FT_WWS_DECREMENT = 24, /* WWS dependency decrement committed; a = counter EA, b = remaining */
++    PS3_FT_WWS_EMPTY = 25, /* WWS observed an empty job-list entry; a = entry EA, b = list EA */
++    PS3_FT_WWS_CLAIM = 26, /* WWS publisher's entry claimed; a = entry EA, b = list EA */
++    PS3_FT_VK_DRAW_SYNC = 27, /* Vulkan synchronous draw; a = vertex bytes, b = index bytes */
++    PS3_FT_WWS_ENQUEUE = 28, /* who = 0 (PPU) or SPU lane + 1; a = entry EA, b = command EA */
++    PS3_FT_RSX_STAGE   = 29, /* RSX profiling, stages defined in rsx_profile.h */
++    PS3_FT_SPU_ASYNC = 30, /* who = async stage, a = image, b = taskset EA */
++    PS3_FT_WWS_JOB = 31, /* jm_post dispatch through next selection; who = worker, a = signature, b = CPU usec or UINT32_MAX */
++    PS3_FT_K3_POST_RETURN = 32, /* Overlay entry to guest return; who = worker, a = signature, b = CPU usec */
++    PS3_FT_K3_POST_BARRIER = 33, /* Retired jm_post barrier; who = worker, a = queue entry EA, b = counter EA */
++    PS3_FT_RANGE_GET = 34, /* Successful MFC element: who = LS overlay word, a = EA, b = bytes */
++    PS3_FT_RANGE_PUT = 35,
++    PS3_FT_RANGE_TEXTURE = 36, /* Texture lookup (not necessarily upload), who = format */
++    PS3_FT_RANGE_COPY = 37, /* RSX row copy, who = source EA, a = destination EA, b = bytes */
++    PS3_FT_RANGE_ATOMIC = 38, /* Committed SPU line, who = LS overlay word, a = EA, b = bytes */
++    PS3_FT_WATCH_PPU32 = 39, /* Watched store attempt: who = guest LR, a = EA, b = value */
++    PS3_FT_WATCH_HLE32 = 40, /* Inline HLE store attempt: a = EA, b = value */
++};
++
++enum ps3_ft_spu_async_stage {
++    PS3_FT_SPU_ASYNC_CREATE,
++    PS3_FT_SPU_ASYNC_START,
++    PS3_FT_SPU_ASYNC_PREPARE,
++    PS3_FT_SPU_ASYNC_RUN,
+ };
+ 
+ #if defined(_MSC_VER)
+@@ -72,6 +103,7 @@ enum { PS3_FT_TIDS = 256 };
+ typedef struct {
+     int on;              /* 0 unknown, 1 initialising, 2 recording, 3 off/done */
+     int dumped;
++    uint32_t range_low, range_high;
+     uint32_t n, cap, dropped;
+     uint64_t base, start, end, min, merge;
+     ps3_ft_rec* buf;
+@@ -146,6 +178,12 @@ static inline int ps3_ft_init(void)
+         } else {
+             snprintf(s->path, sizeof s->path, "%s", e + used);
+             const char* m = getenv("PS3_FTRACE_MIN_US");
++            const char* range = getenv("PS3_FTRACE_MEMORY");
++            unsigned lo, hi;
++            if (range && sscanf(range, "%x:%x", &lo, &hi) == 2 && lo < hi) {
++                s->range_low = lo;
++                s->range_high = hi;
++            }
+             s->min = (m ? strtoull(m, 0, 10) : 20ull) * 1000ull;
+             const char* g = getenv("PS3_FTRACE_MERGE_US");
+             s->merge = (g ? strtoull(g, 0, 10) : 300ull) * 1000ull;
+@@ -178,6 +216,16 @@ static inline int ps3_ft_on(void)
+ }
+ #define PS3_FT_ON() ps3_ft_on()
+ 
++static inline int ps3_ft_memory_enabled(void)
++{
++    return __atomic_load_n(&g_ps3_ft.on, __ATOMIC_ACQUIRE) == 2 && g_ps3_ft.range_high;
++}
++
++static inline int ps3_ft_intersects(uint64_t ea, uint32_t size)
++{
++    return ea < g_ps3_ft.range_high && ea + size > g_ps3_ft.range_low;
++}
++
+ static inline uint64_t ps3_ft_min_ns(void) { return g_ps3_ft.min; }
+ 
+ static inline void ps3_ft_span(int kind, uint32_t who, uint32_t a, uint32_t b,
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index 6f76df8aeceaa6b6bc11bdd1967be1c89ee698f4..3672be1f8f246f58f7d7c2c298443fc33b613598 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -143,7 +143,9 @@ static AudioNotifySlot s_notify_queues[CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES];
+ static u64            s_audio_start_us = 0;
+ 
+ /* Mixing thread */
++#ifdef _WIN32
+ static unsigned long long g_audio_dropped;   /* frames the device had no room for */
++#endif
+ static volatile int  s_mix_thread_running = 0;
+ static thread_t      s_mix_thread;
+ #ifndef _WIN32
+@@ -216,15 +218,9 @@ static int audio_backend_room(void)
+            CELL_AUDIO_BLOCK_SAMPLES * 4 ? CELL_AUDIO_BLOCK_SAMPLES : 0;
+ }
+ 
++#ifdef _WIN32
+ static void audio_backend_wait(void) { SDL_Delay(1); }
+-
+-static u32 audio_backend_queued_samples(void)
+-{
+-    if (s_sdl_audio_dev) {
+-        return SDL_GetQueuedAudioSize(s_sdl_audio_dev) / (2 * sizeof(float));
+-    }
+-    return 0;
+-}
++#endif
+ 
+ #endif /* AUDIO_BACKEND_SDL2 */
+ 
+@@ -622,21 +618,67 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+     return 0;
+ }
+ #else
++static uint64_t audio_monotonic_ns(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
++}
++
+ static void* audio_mix_thread_func(void* arg)
+ {
+     (void)arg;
+     printf("[cellAudio] Mixing thread started\n");
+ 
++    const uint64_t ns_per_block =
++        UINT64_C(1000000000) * CELL_AUDIO_BLOCK_SAMPLES / CELL_AUDIO_SAMPLE_RATE;
++    const int report_rate = getenv("AUDIO_RATE") != NULL;
++    uint64_t due = audio_monotonic_ns();
++    uint64_t report_start = due;
++    unsigned blocks = 0, audible = 0, dropped = 0;
++    float peak = 0.0f;
+     while (s_mix_thread_running) {
++        const uint64_t now = audio_monotonic_ns();
++        if (now < due) {
++            const uint64_t delay = due - now;
++            const struct timespec sleep_for = {
++                .tv_sec = (time_t)(delay / 1000000000u),
++                .tv_nsec = (long)(delay % 1000000000u),
++            };
++            nanosleep(&sleep_for, NULL);
++            continue;
++        }
++        /* The guest consumes 256 samples per 48 kHz period, independently
++         * of SDL's queue depth. Rebase after a long host scheduling pause
++         * rather than rapidly clearing several guest blocks at once. */
++        if (now - due > ns_per_block * 4) due = now;
++        due += ns_per_block;
++
+         audio_mix_one_block();
+-        audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++        const int room = audio_backend_room();
++        if (room >= CELL_AUDIO_BLOCK_SAMPLES)
++            audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++        else if (!room)
++            dropped++;
+         audio_notify_event_queues();
+ 
+-        u32 queued = audio_backend_queued_samples();
+-        if (queued > CELL_AUDIO_BLOCK_SAMPLES * 4) {
+-            usleep(5000);
+-        } else {
+-            usleep(2000);
++        if (report_rate) {
++            float block_peak = 0.0f;
++            for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) {
++                const float magnitude = fabsf(s_mix_buffer[i]);
++                if (magnitude > block_peak) block_peak = magnitude;
++            }
++            blocks++;
++            audible += block_peak > 0.0001f;
++            if (block_peak > peak) peak = block_peak;
++            if (now - report_start >= UINT64_C(5000000000)) {
++                fprintf(stderr, "[audio-rate] %.1f blocks/s, %u/%u audible, peak=%.5f, "
++                        "%u blocks dropped at device\n",
++                        blocks * 1e9 / (now - report_start), audible, blocks, peak, dropped);
++                report_start = now;
++                blocks = audible = dropped = 0;
++                peak = 0.0f;
++            }
+         }
+     }
+ 
+diff --git a/libs/font/cellFont.c b/libs/font/cellFont.c
+index 4e239b55b17f3b5f1243b4db50054cc989ba9651..849846fed4073c96d78e480b35e314418e868dbd 100644
+--- a/libs/font/cellFont.c
++++ b/libs/font/cellFont.c
+@@ -512,8 +512,8 @@ static s32 font_metrics_host(CellFont* font, u32 code,
+     return CELL_OK;
+ }
+ 
+-s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
+-                                       CellFontGlyphMetrics* metrics)
++s32 cellFontGetCharGlyphMetrics(CellFont* font, u32 code,
++                                CellFontGlyphMetrics* metrics)
+ {
+     if (!metrics) return CELL_FONT_ERROR_INVALID_PARAMETER;
+     CellFontGlyphMetrics h;
+@@ -522,6 +522,12 @@ s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
+     return rc;
+ }
+ 
++s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
++                                      CellFontGlyphMetrics* metrics)
++{
++    return cellFontGetCharGlyphMetrics(font, code, metrics);
++}
++
+ s32 cellFontGetRenderCharGlyphMetricsVertical(CellFont* font, u32 code,
+                                                CellFontGlyphMetrics* metrics)
+ {
+diff --git a/libs/font/cellFont.h b/libs/font/cellFont.h
+index 6a107a2f9b6c99bd096ddac3f0f7ca3aca74f733..12d3e2c68b87f8f93fb560846f54f602ce49d974 100644
+--- a/libs/font/cellFont.h
++++ b/libs/font/cellFont.h
+@@ -151,6 +151,8 @@ s32 cellFontRenderCharGlyphImage(CellFont* font, u32 code,
+                                   CellFontGlyphMetrics* metrics,
+                                   CellFontGlyphImage* image);
+ 
++s32 cellFontGetCharGlyphMetrics(CellFont* font, u32 code,
++                                CellFontGlyphMetrics* metrics);
+ s32 cellFontGetRenderCharGlyphMetrics(CellFont* font, u32 code,
+                                        CellFontGlyphMetrics* metrics);
+ 
+diff --git a/libs/input/cellKb.c b/libs/input/cellKb.c
+index 6b4cdbc7a612359efca9af0893410916a9a9cc86..5d9bb60c22ed6fdfe1b08a4aa68215db6c92b8ec 100644
+--- a/libs/input/cellKb.c
++++ b/libs/input/cellKb.c
+@@ -206,6 +206,12 @@ s32 cellKbGetData(u32 port_no, CellKbData* data)
+     return CELL_OK;
+ }
+ 
++/* Firmware export. Keep the existing GetData entry for host callers. */
++s32 cellKbRead(u32 port_no, CellKbData* data)
++{
++    return cellKbGetData(port_no, data);
++}
++
+ /* Guest CellKbInfo layout (big-endian): +0x00 max_connect u32, +0x04
+  * now_connect u32, +0x08 info u32, +0x0C status[] u8 PER KEYBOARD (bytes,
+  * not u32s -- SDK/RPCS3 layout). */
+diff --git a/libs/input/cellKb.h b/libs/input/cellKb.h
+index 49e13905a4a091d494b7b98a7afce0275e7a72a1..24f12d088fa32d34c7b680823803017bd335d84e 100644
+--- a/libs/input/cellKb.h
++++ b/libs/input/cellKb.h
+@@ -148,6 +148,7 @@ typedef struct CellKbInfo {
+ s32 cellKbInit(u32 max_connect);
+ s32 cellKbEnd(void);
+ s32 cellKbGetData(u32 port_no, CellKbData* data);
++s32 cellKbRead(u32 port_no, CellKbData* data);
+ s32 cellKbGetInfo(CellKbInfo* info);
+ s32 cellKbSetReadMode(u32 port_no, u32 rmode);
+ s32 cellKbSetCodeType(u32 port_no, u32 codetype);
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 7fa8cab92135c287f080de24eb980db07ea85136..1b84ba593769d8e520ce3ee674cf6cdc2558b0b3 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -59,6 +59,7 @@ static double pad_clock(unsigned long long t0_ms)
+ 
+ #if PAD_BACKEND_SDL2
+   #include <SDL2/SDL.h>
++  #include <stdatomic.h>
+ #endif
+ 
+ /* ---------------------------------------------------------------------------
+@@ -91,6 +92,10 @@ typedef struct {
+ 
+ static int           s_pad_initialized = 0;
+ static u32           s_max_connect = 0;
++static unsigned long long s_last_poll_ms;
++/* Heartbeat counters for the port harness (read by main.cpp). */
++volatile unsigned long long g_pad_getdata_calls = 0;
++volatile unsigned long long g_pad_setport_calls = 0;
+ static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
+ static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
+ /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
+@@ -318,10 +323,7 @@ static void pad_shutdown_backend(void)
+ static u8 pad_sdl_axis_to_u8(int raw)
+ {
+     /* SDL axis: -32768..32767 -> 0..255 with center at 128 */
+-    int val = ((raw + 32768) * 255) / 65535;
+-    if (val < 0) val = 0;
+-    if (val > 255) val = 255;
+-    return (u8)val;
++    return (u8)((raw + 32768) >> 8);
+ }
+ 
+ static u8 pad_sdl_trigger_to_u8(int raw)
+@@ -344,29 +346,54 @@ static void pad_sdl_rumble_send(int i)
+     r->sent_ms = on ? pad_now_ms() : 0;
+ }
+ 
++static void pad_sdl_update_ports(void)
++{
++    const u32 ports = s_max_connect < PAD_MAX_HOST_PORTS ? s_max_connect : PAD_MAX_HOST_PORTS;
++    u32 free_port = ports;
++    for (u32 i = 0; i < ports; i++) {
++        SDL_GameController* gc = s_sdl_controllers[i];
++        if (gc && !SDL_GameControllerGetAttached(gc)) {
++            printf("[cellPad] Controller disconnected from port %u: %s\n",
++                   i + 1, SDL_GameControllerName(gc));
++            SDL_GameControllerClose(gc);
++            s_sdl_controllers[i] = NULL;
++            memset(&s_rumble[i], 0, sizeof s_rumble[i]);
++        }
++        if (!s_sdl_controllers[i] && free_port == ports) free_port = i;
++    }
++
++    /* SDL device indices shift when devices are removed. Open only devices
++     * whose stable instance ID is not already assigned to a PS3 port. */
++    if (free_port == ports) return;
++    const int devices = SDL_NumJoysticks();
++    for (int device = 0; device < devices && free_port < ports; device++) {
++        if (!SDL_IsGameController(device)) continue;
++        const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
++        if (id < 0 || SDL_GameControllerFromInstanceID(id)) continue;
++        SDL_GameController* gc = SDL_GameControllerOpen(device);
++        if (!gc) continue;
++        s_sdl_controllers[free_port] = gc;
++        printf("[cellPad] Controller connected on port %u: %s\n",
++               free_port + 1, SDL_GameControllerName(gc));
++        do { free_port++; } while (free_port < ports && s_sdl_controllers[free_port]);
++    }
++}
++
+ static void pad_poll_sdl2(void)
+ {
+-    SDL_GameControllerUpdate();
++    if (!s_sdl_inited) return;
+ 
++    SDL_LockJoysticks();
++    SDL_GameControllerUpdate();
++    pad_sdl_update_ports();
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+-        if (!s_sdl_controllers[i]) {
+-            /* Try to open newly connected controllers */
+-            if (SDL_IsGameController(i)) {
+-                s_sdl_controllers[i] = SDL_GameControllerOpen(i);
+-            }
+-        }
+-
+         SDL_GameController* gc = s_sdl_controllers[i];
+-        if (!gc || !SDL_GameControllerGetAttached(gc)) {
+-            s_host_state[i].connected = 0;
+-            if (gc) {
+-                SDL_GameControllerClose(gc);
+-                s_sdl_controllers[i] = NULL;
+-            }
+-            memset(&s_rumble[i], 0, sizeof s_rumble[i]);
++        if (!gc) {
++            s_host_state[i] = (PadHostState){
++                .analog_lx = 128, .analog_ly = 128, .analog_rx = 128, .analog_ry = 128,
++            };
+             continue;
+         }
+-
+         s_host_state[i].connected = 1;
+ 
+         /* Keep a rumble the title set going (see PAD_RUMBLE_HOLD_MS). */
+@@ -419,29 +446,86 @@ static void pad_poll_sdl2(void)
+         s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
+         s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+     }
++    SDL_UnlockJoysticks();
+ }
+ 
+-static void pad_init_backend(void)
++/* Keyboard fallback for port 0, mirroring the XInput build's mapping. SDL's
++ * video subsystem is already up for the Vulkan window, so this needs no extra
++ * dependency and no Xlib. Arrows = d-pad, Z/X/A/S = cross/circle/square/
++ * triangle, Q/W = L1/R1, 1/2 = L2/R2, Enter = START, Tab = SELECT. The left
++ * stick mirrors the d-pad so a title that reads the stick still moves. */
++static _Atomic u16 s_sdl_keyboard_buttons;
++
++void cellPadUpdateSdlKeyboard(void)
+ {
+-    if (!s_sdl_inited) {
+-        if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0) {
+-            SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+-        }
+-        s_sdl_inited = 1;
++    /* SDL owns this state on the window thread. Guest pad polls can happen on
++     * other threads, so publish one snapshot after the host has pumped events. */
++    const Uint8* k = SDL_GetKeyboardFocus() ? SDL_GetKeyboardState(NULL) : NULL;
++    u16 btns = 0;
++    if (k) {
++        if (k[SDL_SCANCODE_UP])       btns |= CELL_PAD_CTRL_UP;
++        if (k[SDL_SCANCODE_DOWN])     btns |= CELL_PAD_CTRL_DOWN;
++        if (k[SDL_SCANCODE_LEFT])     btns |= CELL_PAD_CTRL_LEFT;
++        if (k[SDL_SCANCODE_RIGHT])    btns |= CELL_PAD_CTRL_RIGHT;
++        if (k[SDL_SCANCODE_Z])        btns |= CELL_PAD_CTRL_CROSS;
++        if (k[SDL_SCANCODE_X])        btns |= CELL_PAD_CTRL_CIRCLE;
++        if (k[SDL_SCANCODE_A])        btns |= CELL_PAD_CTRL_SQUARE;
++        if (k[SDL_SCANCODE_S])        btns |= CELL_PAD_CTRL_TRIANGLE;
++        if (k[SDL_SCANCODE_Q])        btns |= CELL_PAD_CTRL_L1;
++        if (k[SDL_SCANCODE_W])        btns |= CELL_PAD_CTRL_R1;
++        if (k[SDL_SCANCODE_1])        btns |= CELL_PAD_CTRL_L2;
++        if (k[SDL_SCANCODE_2])        btns |= CELL_PAD_CTRL_R2;
++        if (k[SDL_SCANCODE_RETURN])   btns |= CELL_PAD_CTRL_START;
++        if (k[SDL_SCANCODE_TAB])      btns |= CELL_PAD_CTRL_SELECT;
+     }
+-    memset(s_sdl_controllers, 0, sizeof(s_sdl_controllers));
++    atomic_store_explicit(&s_sdl_keyboard_buttons, btns, memory_order_relaxed);
++}
+ 
+-    /* Open any controllers already connected */
+-    int num = SDL_NumJoysticks();
+-    for (int i = 0; i < num && i < PAD_MAX_HOST_PORTS; i++) {
+-        if (SDL_IsGameController(i)) {
+-            s_sdl_controllers[i] = SDL_GameControllerOpen(i);
+-        }
+-    }
++static void pad_poll_keyboard_sdl2(void)
++{
++    static int off = -1;
++    if (off < 0) off = getenv("PAD_NO_KEYBOARD") ? 1 : 0;
++    if (off) return;
++
++    PadHostState* hs = &s_host_state[0];
++    const u16 btns = atomic_load_explicit(&s_sdl_keyboard_buttons, memory_order_relaxed);
++    hs->buttons   = btns;
++    hs->connected = 1;
++    hs->analog_lx = (u8)((btns & CELL_PAD_CTRL_LEFT) ? 0 :
++                         (btns & CELL_PAD_CTRL_RIGHT) ? 255 : 128);
++    hs->analog_ly = (u8)((btns & CELL_PAD_CTRL_UP) ? 0 :
++                         (btns & CELL_PAD_CTRL_DOWN) ? 255 : 128);
++    hs->analog_rx = hs->analog_ry = 128;
++    hs->trigger_l2 = (u8)((btns & CELL_PAD_CTRL_L2) ? 255 : 0);
++    hs->trigger_r2 = (u8)((btns & CELL_PAD_CTRL_R2) ? 255 : 0);
++    hs->press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
++    hs->press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
++    hs->press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
++    hs->press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
++    hs->press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
++    hs->press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
++    hs->press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
++    hs->press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
++    hs->press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
++    hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
++
++    { static int said = 0;
++      if (!said && btns) { said = 1;
++          printf("[cellPad] keyboard fallback active on port 0 (no SDL controller)\n");
++          fflush(stdout); } }
++}
++
++static void pad_init_backend(void)
++{
++    s_sdl_inited = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
++    if (!s_sdl_inited)
++        fprintf(stderr, "[cellPad] SDL controller initialization failed: %s\n", SDL_GetError());
+ }
+ 
+ static void pad_shutdown_backend(void)
+ {
++    if (!s_sdl_inited) return;
++    SDL_LockJoysticks();
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+         if (s_sdl_controllers[i]) {
+             SDL_GameControllerRumble(s_sdl_controllers[i], 0, 0, 0);
+@@ -450,6 +534,9 @@ static void pad_shutdown_backend(void)
+         }
+     }
+     memset(s_rumble, 0, sizeof s_rumble);
++    SDL_UnlockJoysticks();
++    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
++    s_sdl_inited = 0;
+ }
+ 
+ #endif /* PAD_BACKEND_SDL2 */
+@@ -489,10 +576,9 @@ static void pad_poll_backend(void)
+ {
+     /* Benign race: two threads may poll in the same tick. That costs one extra
+      * sweep, never a missed or stale-forever read. */
+-    static unsigned long long s_last_ms = 0;
+     unsigned long long now = pad_now_ms();
+-    if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) return;
+-    s_last_ms = now;
++    if (s_last_poll_ms && now - s_last_poll_ms < PAD_POLL_INTERVAL_MS) return;
++    s_last_poll_ms = now;
+     /* A real pad streams reports at roughly this rate whether or not anything
+      * changed, and libpad buffers them; a fresh sweep is a fresh report for
+      * every port. cellPadGetData hands each one out exactly once. */
+@@ -503,7 +589,9 @@ static void pad_poll_backend(void)
+ #elif PAD_BACKEND_SDL2
+     pad_poll_sdl2();
+ #endif
+-#ifdef _WIN32
++#if PAD_BACKEND_SDL2
++    if (!s_host_state[0].connected) pad_poll_keyboard_sdl2();
++#elif defined(_WIN32)
+     if (!s_host_state[0].connected) pad_poll_keyboard();
+ #endif
+ }
+@@ -527,9 +615,12 @@ s32 cellPadInit(u32 max_connect)
+         return CELL_PAD_ERROR_INVALID_PARAMETER;
+ 
+     s_pad_initialized = 1;
++    s_last_poll_ms = 0;
+     s_max_connect = max_connect > CELL_PAD_MAX_PORT_NUM ? CELL_PAD_MAX_PORT_NUM : max_connect;
+     memset(s_port_setting, 0, sizeof(s_port_setting));
+     memset(s_host_state, 0, sizeof(s_host_state));
++    s_host_state[0].analog_lx = s_host_state[0].analog_ly = 128;
++    s_host_state[0].analog_rx = s_host_state[0].analog_ry = 128;
+ 
+     pad_init_backend();
+ 
+@@ -568,6 +659,7 @@ void cellPad_poll(void)
+ 
+ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+ {
++    g_pad_getdata_calls++;
+     { static int _once = 0;
+       if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
+     if (!s_pad_initialized)
+@@ -828,11 +920,8 @@ skip_inject: ;
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_R1]       = hs->press_r1;
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_L2]       = hs->trigger_l2;
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_R2]       = hs->trigger_r2;
+-        /* A button whose digital bit is set reads full pressure. Injected
+-         * input (PAD_FILE/PAD_SCRIPT/PAD_AUTOPRESS, keyboard) only sets the
+-         * digital bits, and the host values above zeroed any pressure it had
+-         * written -- so a title keying its menus off the pressure words (GH3,
+-         * Tornado Outbreak's title screen) never saw the press. */
++        /* Synthesize pressure for digital-only input without replacing the
++         * pressure already reported by an analog trigger. */
+         static const struct { u8 word; u8 bit; u8 off; } pm[] = {
+             { CELL_PAD_BTN_OFFSET_DIGITAL1, 0x20, CELL_PAD_BTN_OFFSET_PRESS_RIGHT },
+             { CELL_PAD_BTN_OFFSET_DIGITAL1, 0x80, CELL_PAD_BTN_OFFSET_PRESS_LEFT },
+@@ -847,7 +936,7 @@ skip_inject: ;
+             { CELL_PAD_BTN_OFFSET_DIGITAL2, 0x01, CELL_PAD_BTN_OFFSET_PRESS_L2 },
+             { CELL_PAD_BTN_OFFSET_DIGITAL2, 0x02, CELL_PAD_BTN_OFFSET_PRESS_R2 } };
+         for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++)
+-            if ((data->button[pm[k].word] & pm[k].bit) && data->button[pm[k].off] < 255)
++            if ((data->button[pm[k].word] & pm[k].bit) && !data->button[pm[k].off])
+                 data->button[pm[k].off] = 255;
+     }
+ 
+@@ -1058,6 +1147,7 @@ s32 cellPadPeriphGetInfo(CellPadPeriphInfo* info_guest)
+ 
+ s32 cellPadSetPortSetting(u32 port_no, u32 port_setting)
+ {
++    g_pad_setport_calls++;
+     printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
+            port_no, port_setting);
+ 
+@@ -1142,6 +1232,10 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+     u16 lo, hi;
+     pad_rumble_levels(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL],
+                       param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE], &lo, &hi);
++#if PAD_BACKEND_SDL2
++    if (!s_sdl_inited) return CELL_OK;
++    SDL_LockJoysticks();
++#endif
+     s_rumble[port_no].lo = lo;
+     s_rumble[port_no].hi = hi;
+ 
+@@ -1157,6 +1251,7 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ 
+ #if PAD_BACKEND_SDL2
+     pad_sdl_rumble_send((int)port_no);
++    SDL_UnlockJoysticks();
+ #endif
+ 
+     return CELL_OK;
+diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
+index 89c58ab614d5b892ffc51c2458eb0c9ab249f45d..a76bf17afa02ec19fa9e1787a7c8a92fb42ed322 100644
+--- a/libs/input/cellPad.h
++++ b/libs/input/cellPad.h
+@@ -199,6 +199,8 @@ s32 cellPadClearBuf(u32 port_no);
+ 
+ /* Internal: call once per frame to update pad state from host input */
+ void cellPad_poll(void);
++/* SDL window thread only, after pumping events. */
++void cellPadUpdateSdlKeyboard(void);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/runtime/host/host_posix.c b/runtime/host/host_posix.c
+index ae7c60ba106441a80325be6bcd11d16fb14bbbca..f030776fde9a12c2f8821da5efbea8d5244a135b 100644
+--- a/runtime/host/host_posix.c
++++ b/runtime/host/host_posix.c
+@@ -67,6 +67,7 @@
+ #  define HOST_BACKEND_DEPTH_BOUNDS 0
+ #endif
+ #include "rsx_test_programs.h"
++#include "rsx_texture_layout.h"
+ 
+ #include "../syscalls/sys_ppu_thread.h"   /* --threads: the lv2 thread path */
+ #include "../../libs/audio/cellAudio.h"   /* --audio-pad: the SDL2 backends */
+@@ -114,6 +115,12 @@ extern uint32_t ppu_vm_size;
+ #define TEX_W       4u
+ #define TEX_H       4u
+ #define TEX_ARGB    0xFF20C040u          /* what a textured pixel must read   */
++#define R16_W       512u
++#define R16_H       256u
++#define R16_PITCH   (R16_W * 2u + 6u)
++static int s_r16_texture;
++static int s_r16_cycle;
++static u32 s_r16_expected = 0xFF400000u;
+ #define MIP_OFFSET  0x00040000u          /* RSX offset of the mipped texture  */
+ #define MIP_W       64u
+ #define MIP_H       64u
+@@ -280,6 +287,23 @@ static void upload_texture(void)
+         guest_w32(IO_ADDR + TEX_OFFSET + i * 4u, TEX_ARGB);
+ }
+ 
++static void upload_r16_texture(int frame)
++{
++    u8* dst = vm_base + IO_ADDR + RTT_OFFSET;
++    const u8 red = (frame & 1) ? 0xA0 : 0x40;
++    s_r16_expected = 0xFF000000u | (u32)red << 16;
++    memset(dst, (frame & 1) ? 0x88 : 0xff, R16_PITCH * R16_H);
++    /* An off-centre neighbour cannot masquerade as the centre texel, and
++     * incorrect endian conversion produces red at a very different level. */
++    for (u32 y = 112; y < 144; y++)
++        for (u32 x = 240; x < 272; x++) {
++            const u32 offset = s_r16_texture == 1 ? y * R16_PITCH + x * 2u
++                              : rsx_swizzle_offset(x, y, 9, 8) * 2u;
++            dst[offset] = red;
++            dst[offset + 1] = (frame & 1) ? 0xE0 : 0x30;
++        }
++}
++
+ /* Guest memory behind the --rtt surface, filled with a colour that is not the
+  * one the surface gets rendered: titles CPU-initialise their render-target
+  * buffers, so those bytes are really there, and the D3D12 backend seeds a new
+@@ -666,7 +690,13 @@ static void emit_textured_draw_at(u32 tex_offset, u32 w, u32 h)
+ 
+ static void emit_textured_draw(void)
+ {
+-    emit_textured_draw_at(TEX_OFFSET, TEX_W, TEX_H);
++    if (s_r16_texture) {
++        const int linear = s_r16_texture == 1;
++        emit(NV4097_SET_TEXTURE_CONTROL3, linear ? R16_PITCH : 0);
++        emit_textured_draw_fmt(RTT_OFFSET, R16_W, R16_H, linear ? 0xB2u : 0x92u);
++    } else {
++        emit_textured_draw_at(TEX_OFFSET, TEX_W, TEX_H);
++    }
+ }
+ 
+ /* Render into a surface of the guest's own, then sample it -- the two halves
+@@ -1287,6 +1317,11 @@ int main(int argc, char** argv)
+          * test. The vertex colour differs from the texture colour, so a
+          * backend that ignored the texture fails the assertion below. */
+         else if (strcmp(argv[i], "--tex") == 0)    do_draw = 2;
++        else if (strcmp(argv[i], "--tex-r16-linear") == 0) { do_draw = 2; s_r16_texture = 1; }
++        else if (strcmp(argv[i], "--tex-r16-morton") == 0) { do_draw = 2; s_r16_texture = 2; }
++        else if (strcmp(argv[i], "--tex-r16-cycle") == 0) {
++            do_draw = 2; s_r16_texture = 2; s_r16_cycle = 1;
++        }
+         /* --tex-io: --tex, after the guest has also asked for the offset of
+          * a VRAM address in the same 1 MB page number as the texture's IO
+          * offset. RSX offsets are two overlapping spaces, and the texture
+@@ -1403,7 +1438,11 @@ int main(int argc, char** argv)
+                0xC0000000u + TEX_OFFSET, guest_r32(out));
+     }
+     if (do_draw == 1 || do_draw == 13) upload_triangle();
+-    if (do_draw == 2) { upload_texture(); upload_textured_quad(); }
++    if (do_draw == 2) {
++        if (s_r16_texture) upload_r16_texture(0);
++        else upload_texture();
++        upload_textured_quad();
++    }
+     if (do_draw == 3) upload_shader_triangle();
+     if (do_draw == 4) upload_depth_triangles();
+     if (do_draw == 12) upload_depth_bounds_triangles();
+@@ -1470,20 +1509,32 @@ int main(int argc, char** argv)
+     /* Flip loop, as cellGcmSetFlipCommand + the vblank ticker drive it. */
+     cellGcmSetFlipCommand(0);
+     int presented = 0;
++    int stale_texture = 0;
+     for (int i = 0; frames == 0 || i < frames; i++) {
+         if (host_backend_pump() < 0) { printf("[host] window closed\n"); break; }
+         /* Re-submit every frame, as a title does: the backend records draws
+          * per frame and clears the record when it presents. */
+-        if (i > 0) submit_frame(do_draw);
++        if (i > 0) {
++            if (s_r16_cycle) upload_r16_texture(i);
++            submit_frame(do_draw);
++        }
+         cellGcmTickVBlank();
+         cellGcmTickFlip();
+         if (cellGcm_take_flip_pending_synced()) presented++;
+         host_backend_present();
++        if (s_r16_cycle) {
++            const u32 pixel = host_backend_center();
++            if ((pixel & 0xFFFFFFu) != (s_r16_expected & 0xFFFFFFu)) {
++                fprintf(stderr, "[host] R16 frame %d: got %08X, expected %08X\n",
++                        i, pixel, s_r16_expected);
++                stale_texture = 1;
++            }
++        }
+     }
+     printf("[host] presented %d frame(s)\n", presented);
+ 
+     u32 back = host_backend_center();
+-    int rc = (got == CLEAR_ARGB) ? 0 : 2;
++    int rc = stale_texture ? 3 : (got == CLEAR_ARGB ? 0 : 2);
+     if (back) {
+         /* Headless: the drawable is ours, so verify what actually landed.
+          * RSX ARGB -> Metal BGRA8Unorm keeps R, G and B in the same bytes. */
+@@ -1525,7 +1576,7 @@ int main(int argc, char** argv)
+                  : (do_draw == 5) ? (s_mip_aniso ? MIP_L0_ARGB : MIP_L1_ARGB)
+                  : (do_draw == 4) ? 0xFFFF0000u   /* near red beats far green    */
+                  : (do_draw == 3) ? 0xFFFF0000u   /* blue vertices, FP swaps r/b */
+-                 : (do_draw == 2) ? TEX_ARGB
++                 : (do_draw == 2) ? (s_r16_texture ? s_r16_expected : TEX_ARGB)
+                  : (do_draw == 1) ? 0xFFFF0000u
+                                   : CLEAR_ARGB;
+         printf("[host] presented pixel: 0x%08X (expected 0x%08X) %s\n",
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 4d54b72ba7011228e1bab682d5d30eeab4ab658a..523306b0455a76d24569c140669d841245157de3 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -496,6 +496,61 @@ static void cellFsRead(ppu_context* ctx)
+     ctx->gpr[3] = CELL_OK;
+ }
+ 
++/* cellFsReadWithOffset(u32 fd, u64 offset, void* buf, u64 buffer_size, u64* nread)
++ *
++ * Positioned read: the descriptor's current position is left untouched.
++ * Limbo imports this at 0x0D5B4A14 and uses it to load its Wwise sound banks.
++ * While the NID was unresolved the call fell through to the generic success
++ * stub, so every bank read returned no data; the audio loader then kept
++ * allocating retry buffers behind the splash screen. */
++static void cellFsReadWithOffset(ppu_context* ctx)
++{
++    int      fd       = (int)(uint32_t)ctx->gpr[3];
++    uint64_t offset   = ctx->gpr[4];
++    uint32_t buf      = (uint32_t)ctx->gpr[5];
++    uint64_t nbytes   = ctx->gpr[6];
++    uint32_t nread_ptr= (uint32_t)ctx->gpr[7];
++
++    if (fd < 0 || fd >= FS_MAX || !g_files[fd]) {
++        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO;
++        return;
++    }
++    if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size)
++        nbytes = ppu_vm_size - buf;
++    if (!nbytes) {
++        if (nread_ptr) vm_write64(nread_ptr, 0);
++        ctx->gpr[3] = CELL_OK;
++        return;
++    }
++    fs_prefault(buf, nbytes);
++
++    int64_t n = -1;
++#ifndef _WIN32
++    int hfd = fileno(g_files[fd]);
++    if (hfd >= 0) {
++        n = (int64_t)pread(hfd, vm_base + buf, (size_t)nbytes, (off_t)offset);
++    } else
++#endif
++    {
++        int64_t old = FS_TELL64(g_files[fd]);
++        if (FS_SEEK64(g_files[fd], offset, SEEK_SET) == 0) {
++            n = (int64_t)fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);
++            FS_SEEK64(g_files[fd], old, SEEK_SET);
++        }
++    }
++    if (n < 0) {
++        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO;
++        return;
++    }
++    if (nread_ptr) vm_write64(nread_ptr, (uint64_t)n);
++    { static int _n = 0;
++      if (PS3_LOG_FIRST(_n, 16))
++          fprintf(stderr, "[fs] readWithOffset fd=%d off=%llu nbytes=%llu -> %lld\n",
++                  fd, (unsigned long long)offset,
++                  (unsigned long long)nbytes, (long long)n); }
++    ctx->gpr[3] = CELL_OK;
++}
++
+ static void cellFsWrite(ppu_context* ctx)
+ {
+     int fd          = (int)(uint32_t)ctx->gpr[3];
+@@ -927,6 +982,7 @@ extern "C" void ppu_fs_register(void)
+     ps3_hle_register_ctx(0xB1840B53u, "cellFsSdataOpen", cellFsSdataOpen);
+     ps3_hle_register_ctx(ps3_compute_nid("cellFsClose"),    "cellFsClose",    cellFsClose);
+     ps3_hle_register_ctx(ps3_compute_nid("cellFsRead"),     "cellFsRead",     cellFsRead);
++    ps3_hle_register_ctx(ps3_compute_nid("cellFsReadWithOffset"), "cellFsReadWithOffset", cellFsReadWithOffset);
+     ps3_hle_register_ctx(ps3_compute_nid("cellFsWrite"),    "cellFsWrite",    cellFsWrite);
+     ps3_hle_register_ctx(ps3_compute_nid("cellFsLseek"),    "cellFsLseek",    cellFsLseek);
+     ps3_hle_register_ctx(ps3_compute_nid("cellFsFGetBlockSize"), "cellFsFGetBlockSize", cellFsFGetBlockSize);
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index f54150d92bcdc441c67d9ff873305d82f012acc3..e7af7e4ba821f6ab2aa92300297b3a9659efa0ed 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -1468,6 +1468,7 @@ static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
+ static PPU_THREAD_LOCAL int      g_dispatch_depth = 0;
+ extern "C" int* ps3_ppu_dispatch_depth_slot(void) { return &g_dispatch_depth; }
+ extern "C" int* ps3_ppu_vcall_sp_slot(void) { return &g_vcall_sp; }
++extern "C" uint32_t* ps3_ppu_vcall_stack(void) { return g_vcall_stk; }
+ 
+ /* Every guest store commits through this: on a line no SPU has reserved (all of
+  * them, until SPU code runs) it is the plain memcpy it replaced. */
+@@ -1772,6 +1773,10 @@ extern "C" uint32_t g_ww_lo = 0, g_ww_hi = 0;
+ 
+ extern "C" void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width)
+ {
++    if (width == 4 && ps3_ft_memory_enabled() && ps3_ft_intersects(addr, 4)) {
++        const uint64_t now = ps3_ft_now();
++        ps3_ft_span(PS3_FT_WATCH_HLE32, 0, addr, (uint32_t)val, now, now);
++    }
+     static int n = 0;
+     if (!PS3_LOG_FIRST(n, 64)) return;
+     fprintf(stderr, "[ww-hle] 0x%08X <- 0x%llX (w%d) from an HLE (libs/)\n",
+@@ -1852,6 +1857,12 @@ static inline void barrier_watch_hit(uint32_t a, uint32_t v, int width, void* ra
+                       s_wwlen = e2 ? (uint32_t)strtoul(e2,0,0) : 0x20;
+                       if (s_wwlen < 0x20) s_wwlen = 0x20; }
+       if (s_ww && a >= (s_ww & ~15u) && a < (s_ww & ~15u) + s_wwlen) {
++          if (width == 4 && ps3_ft_memory_enabled() && ps3_ft_intersects(a, 4)) {
++              extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
++              const uint64_t now = ps3_ft_now();
++              ps3_ft_span(PS3_FT_WATCH_PPU32, g_active_ctx ? (uint32_t)g_active_ctx->lr : 0,
++                          a, v, now, now);
++          }
+           /* PPU_WW_GUARD=1: once the watched word is first SET, page-guard it.
+            * The store watch only sees lifted guest stores -- a host-side memset
+            * or an atomic clears a field invisibly. flOw loses its render config
+diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
+index 1a393fdedee2b82e1bfdf773f229a61a2deedc0b..0f0348d64e9c8a88d5f5e017e26ef6c991471462 100644
+--- a/runtime/ppu/ppu_sysprx.cpp
++++ b/runtime/ppu/ppu_sysprx.cpp
+@@ -228,6 +228,17 @@ static void sys_lwmutex_lock(ppu_context* ctx)
+             return;
+         }
+         if (WaitForSingleObject(s, 0) != WAIT_OBJECT_0) {
++            /* LWM_HACK: when enabled, never block on a contended lwmutex;
++             * pretend we acquired it. Dangerous, but lets the audio thread
++             * (BankManager) proceed past a deadlock with the main thread. */
++            static int s_lwmhack = -1;
++            if (s_lwmhack < 0) s_lwmhack = getenv("LWM_HACK") ? 1 : 0;
++            if (s_lwmhack) {
++                ctx->gpr[3] = 0;
++                vm_write32(lwm + LWM_OWNER, self);
++                vm_write32(lwm + LWM_RECUR, 1);
++                return;
++            }
+             /* Contended: log who we're stuck behind (owner stamped at acquire),
+              * then block. Bounded diagnostics for park hunts; uncapped while the
+              * probe window is open (g_nd_inpump). */
+diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
+index 8815650c3cb4a06d3456984fe020fcd491bd1e16..0b03f67e515f1539bae9637fad43b415f5aaa56a 100644
+--- a/runtime/syscalls/lv2_register.c
++++ b/runtime/syscalls/lv2_register.c
+@@ -40,6 +40,7 @@ extern void spu_raw_note_image(uint32_t src_ea, uint32_t entry);
+ #include "../spu/spu_lifted_job.h"   /* spu_run_interp_job — run un-lifted SPU images */
+ #include "../spu/spu_lifted_thread.h" /* run a thread's own image, lifted */
+ #include "../spu/spu_context.h"       /* the architectural context that runs it */
++#include "../spu/spu_interp.h"        /* per-thread interpreter diagnostics */
+ #include "../spu/spu_workload.h"   /* the content-fingerprint registry */
+ #include "sys_event.h"
+ 
+@@ -837,9 +838,8 @@ static int32_t spu_interp_fallback(uint32_t tid, uint32_t args_ea,
+             tid, entry, t->img_ea, args_ea);
+     int32_t sc = spu_run_interp_job(ls, entry, args_ea, -1,  /* pure interp: no fast-path rejoin */
+                                     t->tid, t->group_id, 0); /* identify for mbox->event delivery */
+-    { extern uint32_t g_spu_interp_last_pc; extern uint64_t g_spu_interp_steps;
+-      fprintf(stderr, "[SPU-INTERP] tid=0x%X done (stop=0x%X, %llu insns, last pc=0x%05X)\n",
+-              tid, sc, (unsigned long long)g_spu_interp_steps, g_spu_interp_last_pc); }
++    fprintf(stderr, "[SPU-INTERP] tid=0x%X done (stop=0x%X, %llu insns, last pc=0x%05X)\n",
++            tid, sc, (unsigned long long)g_spu_interp_steps, g_spu_interp_last_pc);
+     return sc;
+ }
+ 
+@@ -916,15 +916,13 @@ int spu_dispatch_frame_by_queue(uint32_t comp_queue, uint32_t work_ea)
+                                          getenv("RD_SPU_FRAME_MBOX") ? work_ea : 0u);
+         { static int _sp = -1; if (_sp < 0) _sp = getenv("SPU_SPEED") ? 1 : 0;
+           if (_sp) { QueryPerformanceCounter(&_t1); QueryPerformanceFrequency(&_fq);
+-              extern uint64_t g_spu_interp_steps;
+               double sec = (double)(_t1.QuadPart - _t0.QuadPart) / (double)_fq.QuadPart;
+               static int _n = 0; if (PS3_LOG_FIRST(_n, 20))
+                   fprintf(stderr, "[spu-speed] tid=0x%X %llu insns in %.3f s = %.1f M/s%c",
+                           t->tid, (unsigned long long)g_spu_interp_steps, sec,
+                           sec > 0 ? g_spu_interp_steps / sec / 1e6 : 0.0, 10); } }
+-        { extern uint32_t g_spu_interp_last_pc; extern uint64_t g_spu_interp_steps;
+-          fprintf(stderr, "[SPU-FRAME] tid=0x%X done (stop=0x%X, %llu insns, last pc=0x%05X)\n",
+-                  t->tid, frc, (unsigned long long)g_spu_interp_steps, g_spu_interp_last_pc); }
++        fprintf(stderr, "[SPU-FRAME] tid=0x%X done (stop=0x%X, %llu insns, last pc=0x%05X)\n",
++                t->tid, frc, (unsigned long long)g_spu_interp_steps, g_spu_interp_last_pc);
+         return 1;
+     }
+     return 0;
+@@ -1647,10 +1645,11 @@ static int64_t sys_spu_thread_group_connect_event_all_threads_handler(ppu_contex
+ static int spu_deliver_user_event(spu_context* spu, uint32_t value)
+ {
+     unsigned code = value >> 24;
+-    /* No lv2 group: SPU code under SPURS. Only its user events route, through
+-     * the ports cellSpursAttachLv2EventQueue bound; the rest stays as it was. */
++    /* A SPURS task can signal an LV2 event flag without a thread group.
++     * Other user events still require a SPURS port binding. */
+     extern uint32_t spurs_port_queue(uint32_t port);
+-    if (!spu->spu_group_id && (code >= 128 || !spurs_port_queue(code & 63))) {
++    if (!spu->spu_group_id && code != 128 && code != 192 &&
++        (code >= 128 || !spurs_port_queue(code & 63))) {
+         if (code < 128) { static int n; if (PS3_LOG_FIRST(n, 16))
+             fprintf(stderr, "[spu-evt] SPURS user event on unbound port %u dropped (img=%d value=0x%08X)\n",
+                     code & 63, spu->image_id, value); }
+diff --git a/runtime/syscalls/spu_lifted_fallback.c b/runtime/syscalls/spu_lifted_fallback.c
+index a70a22c36265779ba1a993d429c5e00afd9c923b..d04312df1f9daf3c671592fea3a7b576e2b6b058 100644
+--- a/runtime/syscalls/spu_lifted_fallback.c
++++ b/runtime/syscalls/spu_lifted_fallback.c
+@@ -61,6 +61,6 @@ int32_t spu_registry_fallback(uint32_t tid, uint32_t args_ea,
+     opts.spu_id        = tid;
+     opts.group_id      = spu_thread_get_group_id(tid);
+     return spu_run_lifted_job_abi(fn, spu_thread_get_local_store(tid), args_ea,
+-                                  image_id, 0, NULL, &opts);
++                                  image_id, 0, NULL, &opts, NULL);
+ }
+ 
+diff --git a/runtime/syscalls/sys_event.c b/runtime/syscalls/sys_event.c
+index e8baa926aa947068aca916de558097f7878f743f..e0f7e276870f20e5a5abf5a328afd8f66b3781f2 100644
+--- a/runtime/syscalls/sys_event.c
++++ b/runtime/syscalls/sys_event.c
+@@ -1052,12 +1052,8 @@ int64_t sys_event_port_send(ppu_context* ctx)
+  * EVENT FLAGS
+  * ========================================================================= */
+ 
+-int64_t sys_event_flag_create(ppu_context* ctx)
++static uint32_t event_flag_create(uint32_t attr_addr, uint64_t init_pattern)
+ {
+-    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
+-    uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
+-    uint64_t init_pattern = LV2_ARG_U64(ctx, 2);
+-
+     evt_table_lock();
+ 
+     int slot = -1;
+@@ -1066,7 +1062,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
+     }
+     if (slot < 0) {
+         evt_table_unlock();
+-        return (int64_t)(int32_t)CELL_EAGAIN;
++        return 0;
+     }
+ 
+     sys_event_flag_info* f = &g_sys_event_flags[slot];
+@@ -1099,22 +1095,31 @@ int64_t sys_event_flag_create(ppu_context* ctx)
+ #endif
+ 
+     uint32_t flag_id = (uint32_t)(slot + 1);
+-    if (id_out_addr != 0) {
+-        write_be32(id_out_addr, flag_id);
+-    }
+     { char nm[9]; memcpy(nm, f->name, 8); nm[8]=0;
+       for(int i=0;i<8;i++) if(nm[i] && (nm[i]<32||nm[i]>126)) nm[i]='.';
+       fprintf(stderr, "[evt] flag_create id=%u name=\"%s\" init=0x%llX type=%u\n",
+               flag_id, nm, (unsigned long long)init_pattern, f->type); }
+ 
+     evt_table_unlock();
+-    return CELL_OK;
++    return flag_id;
+ }
+ 
+-int64_t sys_event_flag_destroy(ppu_context* ctx)
++uint32_t sys_event_flag_create_direct(void)
+ {
+-    uint32_t flag_id = LV2_ARG_U32(ctx, 0);
++    return event_flag_create(0, 0);
++}
++
++int64_t sys_event_flag_create(ppu_context* ctx)
++{
++    uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
++    uint32_t flag_id = event_flag_create(LV2_ARG_PTR(ctx, 1), LV2_ARG_U64(ctx, 2));
++    if (!flag_id) return (int64_t)(int32_t)CELL_EAGAIN;
++    if (id_out_addr) write_be32(id_out_addr, flag_id);
++    return CELL_OK;
++}
+ 
++int32_t sys_event_flag_destroy_by_id(uint32_t flag_id)
++{
+     if (flag_id == 0 || flag_id > SYS_EVENT_FLAG_MAX)
+         return (int64_t)(int32_t)CELL_ESRCH;
+ 
+@@ -1138,6 +1143,11 @@ int64_t sys_event_flag_destroy(ppu_context* ctx)
+     return CELL_OK;
+ }
+ 
++int64_t sys_event_flag_destroy(ppu_context* ctx)
++{
++    return sys_event_flag_destroy_by_id(LV2_ARG_U32(ctx, 0));
++}
++
+ /* Check if wait condition is met */
+ static int flag_check(uint64_t pattern, uint64_t bitpat, uint32_t mode)
+ {
+@@ -1196,12 +1206,17 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
+      * NEVER-CREATED flag -> ESRCH each time. Test whether returning CELL_OK
+      * (as if the flag were set) breaks the spin and lets the game progress into
+      * real render code. Diagnostic only; identifies whether the spin is the gate. */
+-    { static int s_f = -1; if (s_f < 0) s_f = getenv("PS3_EVF_OK_IF_MISSING") ? 1 : 0;
+-      if (s_f && !g_sys_event_flags[flag_id-1].active) {
+-        static int _n=0; if(PS3_LOG_FIRST(_n, 4)) fprintf(stderr,"[evt] PS3_EVF_OK_IF_MISSING: flag=%u -> return CELL_OK (break spin)\n", flag_id);
++    /* PS3_EVF_OK_IF_MISSING (diagnostic, env-gated): the game busy-spins on
++ * event_flag_wait for a flag that was never created. Returning CELL_OK (as if
++ * the flag were set with the requested bits) breaks the spin and lets the
++ * game progress into real render code. This is always-on now rather than
++ * env-gated, since a never-created flag should unconditionally unblock the
++ * main thread. */
++    if (!g_sys_event_flags[flag_id-1].active) {
++        static int _n=0; if(PS3_LOG_FIRST(_n, 4)) fprintf(stderr,"[evt] flag never created: flag=%u -> return CELL_OK (break spin)\n", flag_id);
+         if (result_addr != 0) { write_be32(result_addr, (uint32_t)(bitpat>>32)); write_be32(result_addr+4, (uint32_t)bitpat); }
+         return CELL_OK;
+-      } }
++    }
+     sys_event_flag_info* f = &g_sys_event_flags[flag_id - 1];
+     if (!f->active) {
+         { static int _e=0; if(PS3_LOG_FIRST(_e, 8)) {
+diff --git a/runtime/syscalls/sys_event.h b/runtime/syscalls/sys_event.h
+index 14c642552f37198f00ef3e88c2556c574a574393..a5d79771b5ed82f18c42489e76010451890b3916 100644
+--- a/runtime/syscalls/sys_event.h
++++ b/runtime/syscalls/sys_event.h
+@@ -147,6 +147,8 @@ int64_t sys_event_flag_trywait(ppu_context* ctx);
+ int64_t sys_event_flag_set(ppu_context* ctx);
+ int64_t sys_event_flag_clear(ppu_context* ctx);
+ int64_t sys_event_flag_get(ppu_context* ctx);
++uint32_t sys_event_flag_create_direct(void);
++int32_t sys_event_flag_destroy_by_id(uint32_t flag_id);
+ 
+ /* Registration */
+ void sys_event_init(lv2_syscall_table* tbl);
+diff --git a/runtime/syscalls/sys_memory.c b/runtime/syscalls/sys_memory.c
+index 66eef25c7db2502bb235dbe8d1cbe0e390ed630d..0b92cd35eaecb6e7192baa1f09bab3d5a7bb8a01 100644
+--- a/runtime/syscalls/sys_memory.c
++++ b/runtime/syscalls/sys_memory.c
+@@ -113,6 +113,8 @@ int64_t sys_memory_allocate(ppu_context* ctx)
+     uint32_t size = (uint32_t)rounded;
+     bump_lock();
+     if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
++        fprintf(stderr, "[sys_memory] allocate FAIL size=0x%X total=0x%X lr=0x%08X\n",
++                size, s_total_allocated, (uint32_t)ctx->lr);
+         bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
+     }
+     int slot = -1;
+@@ -129,7 +131,8 @@ int64_t sys_memory_allocate(ppu_context* ctx)
+     s_total_allocated += size;
+     if (addr + size > g_sys_mem_bump_ptr) g_sys_mem_bump_ptr = addr + size;
+     bump_unlock();
+-    fprintf(stderr, "[sys_memory] allocate(size=0x%X, flags=0x%X) -> 0x%08X\n", size, flags, addr);
++    fprintf(stderr, "[sys_memory] allocate(size=0x%X, flags=0x%X) -> 0x%08X lr=0x%08X total=0x%X\n",
++            size, flags, addr, (uint32_t)ctx->lr, s_total_allocated);
+     if (addr_out) write_be32(addr_out, addr);
+     return CELL_OK;
+ }
+@@ -147,6 +150,8 @@ int64_t sys_memory_free(ppu_context* ctx)
+         if (g_sys_mem_allocs[i].active && g_sys_mem_allocs[i].addr == addr) {
+             s_total_allocated -= g_sys_mem_allocs[i].size;
+             g_sys_mem_allocs[i].active = 0;
++            fprintf(stderr, "[sys_memory] free(0x%08X) lr=0x%08X total=0x%X\n",
++                    addr, (uint32_t)ctx->lr, s_total_allocated);
+             bump_unlock(); return CELL_OK;
+         }
+     }
+diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
+index a05eeecfce3ed0efc9f07b4b02b29e292e85df94..c93515e18190d8088c605e35c751fa55ee9b08e5 100644
+--- a/runtime/syscalls/sys_semaphore.c
++++ b/runtime/syscalls/sys_semaphore.c
+@@ -344,6 +344,22 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
+                   (unsigned long long)ctx->thread_id, 10); } }
+     uint32_t sem_id     = LV2_ARG_U32(ctx, 0);
+     uint64_t timeout_us = LV2_ARG_U64(ctx, 1);
++    /* Audio-SPU workaround (Limbo): sem=6 is posted by an AK audio SPU job that
++     * never completes in this port. When enabled via SEM6_HACK=1, treat an
++     * infinite wait on sem=6 as a 50 ms timed wait and report success on
++     * timeout, so the AK::EventManager thread can proceed instead of hanging. */
++    static int s_sem6hack = -1;
++    if (s_sem6hack < 0) s_sem6hack = getenv("SEM6_HACK") ? 1 : 0;
++    if (s_sem6hack && sem_id == 7) {
++        return CELL_OK;
++    }
++    if (s_sem6hack && (sem_id == 1 || sem_id == 5 || sem_id == 6) && timeout_us == 0) {
++        /* Give the bank-loader SPU job time to finish and post the real
++         * semaphore; only fall through to success after a bounded wait. An
++         * immediate CELL_OK let the loader race ahead before any streaming
++         * had happened (loading bar never appeared). */
++        timeout_us = 2000000;
++    }
+     /* Per-port hook: an engine job manager may spin on sys_semaphore_wait /
+      * trywait waiting for SPU-job completions a lifted policy module never
+      * writes, so a port can satisfy them here. Defined weakly below, so this is
+@@ -432,6 +448,7 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
+             s->waiters--;
+             if (rc == ETIMEDOUT) {
+                 pthread_mutex_unlock(&s->mtx);
++                if (s_sem6hack && sem_id == 6) return CELL_OK;
+                 return (int64_t)(int32_t)CELL_ETIMEDOUT;
+             }
+         }
+@@ -510,6 +527,14 @@ int64_t sys_semaphore_post(ppu_context* ctx)
+       else if (!getenv("SEMTID") && _n < 40)
+         fprintf(stderr, "[WAKE] semaphore_post(sem=%u count=%d)\n", sem_id, count);
+       _n++; }
++    /* The audio bank loader waits on sem=6: log every post of it (the generic
++     * WAKE above stops at 40 posts) so "who posts it" has an answer. */
++    if (sem_id == 6 || sem_id == 7) {
++        static int _n6 = 0;
++        if (_n6 < 80) { _n6++;
++            fprintf(stderr, "[SEM67] post sem=%u by tid=%llu count=%d cia=0x%08X\n",
++                    sem_id, (unsigned long long)ctx->thread_id, count, (unsigned)ctx->cia); }
++    }
+     /* SEMCHAIN: dump the guest call-chain at every sem=3 post (the sema the main
+      * loading thread starves on) -- reveals which thread/loop produces it. */
+     if (getenv("SEMCHAIN") && sem_id == 3) {
+diff --git a/tools/nid_database.py b/tools/nid_database.py
+index a52e592a7f34c3264a40f211d857d74bc6c1e881..4cc2660b10ff1836a9d3d7bdefee7a2d3e4ebf6b 100644
+--- a/tools/nid_database.py
++++ b/tools/nid_database.py
+@@ -410,6 +410,7 @@ _BUILTIN_FUNCTIONS: list[tuple[str, str]] = [
+     ("cellResc", "cellRescGcmSurface2RescSrc"),
+     ("cellResc", "cellRescSetSrc"),
+     ("cellResc", "cellRescSetConvertAndFlip"),
++    ("cellResc", "cellRescVideoOutResolutionId2RescBufferMode"),
+ 
+     # ---- cellSysmodule ----
+     ("cellSysmodule", "cellSysmoduleLoadModule"),

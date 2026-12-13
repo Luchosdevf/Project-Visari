@@ -1,0 +1,207 @@
+sha256 8aa8760aa67d6f739ad88ba743b90c11009ddf4d78d5d1c9b00f188386adeb4a
+@@ 3 0
+#include "ps3emu/ps3_ftrace.h"
+#include <stdio.h>
+@@ 4 0
+/* Per-worker timestamps for the selected WWS load slot and run selection. */
+static SPU_THREAD_LOCAL uint64_t wws_load_start;
+static SPU_THREAD_LOCAL uint32_t wws_load_slot;
+static SPU_THREAD_LOCAL uint32_t wws_load_ea;
+static SPU_THREAD_LOCAL uint32_t wws_entry_ea, wws_load_entry_ea;
+static SPU_THREAD_LOCAL uint32_t wws_post_barrier;
+static SPU_THREAD_LOCAL uint64_t wws_empty_last;
+static SPU_THREAD_LOCAL struct {
+    uint64_t start;
+    uint32_t counter_ea, list_ea;
+} wws_dependency;
+
+static SPU_THREAD_LOCAL struct {
+    const spu_context* ctx;
+    uint64_t wall, cpu;
+    uint32_t worker, signature;
+} wws_post_interval;
+
+static SPU_THREAD_LOCAL struct {
+    const spu_context* ctx;
+    uint64_t wall, cpu;
+    uint32_t signature, stack, link;
+} wws_post_body;
+
+static uint64_t wws_thread_cpu_ns(void)
+{
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    struct timespec now;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) == 0)
+        return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+#endif
+    return 0;
+}
+
+/* Match the overlay's restored guest stack/link rather than a host call
+ * frame: the trampoline can leave that frame before the job returns. */
+void k3_post_trace_enter(const spu_context* ctx, uint32_t signature)
+{
+    if (!PS3_FT_ON() || wws_post_interval.ctx != ctx ||
+        !wws_post_interval.wall || wws_post_interval.signature != signature)
+        return;
+    wws_post_body.ctx = ctx;
+    wws_post_body.signature = signature;
+    wws_post_body.stack = ctx->gpr[1]._u32[0];
+    wws_post_body.link = ctx->gpr[0]._u32[0];
+    wws_post_body.wall = ps3_ft_now();
+    wws_post_body.cpu = wws_thread_cpu_ns();
+}
+
+void k3_post_trace_return(const spu_context* ctx, uint32_t signature)
+{
+    if (!wws_post_body.wall || wws_post_body.ctx != ctx ||
+        wws_post_body.signature != signature ||
+        wws_post_body.stack != ctx->gpr[1]._u32[0] ||
+        wws_post_body.link != ctx->gpr[0]._u32[0])
+        return;
+    const uint64_t cpu_end = wws_thread_cpu_ns();
+    const uint64_t elapsed = wws_post_body.cpu && cpu_end >= wws_post_body.cpu
+        ? (cpu_end - wws_post_body.cpu) / 1000u : UINT64_MAX;
+    ps3_ft_span(PS3_FT_K3_POST_RETURN, spu_ls_read32(ctx, 0x1C8), signature,
+                elapsed < UINT32_MAX ? (u32)elapsed : UINT32_MAX,
+                wws_post_body.wall, ps3_ft_now());
+    wws_post_body.wall = 0;
+}
+@@ 1311 0
+        if (PS3_FT_ON()) {
+            wws_entry_ea = spu_ls_read32(ctx, 0x14C0) + ctx->gpr[60]._u32[0];
+            wws_post_barrier = 0;
+            if (ctx->gpr[3]._u16[0] == 0) {
+                const uint64_t now = ps3_ft_now();
+                if (now - wws_empty_last >= 1000000) {
+                    wws_empty_last = now;
+                    ps3_ft_span(PS3_FT_WWS_EMPTY, spu_ls_read32(ctx, 0x1C8), wws_entry_ea,
+                                ctx->gpr[52]._u32[0], now, now);
+                }
+            }
+        }
+@@ 1330 0
+        if (wws_post_barrier && !(ctx->gpr[55]._u32[0] & 1u)) {
+            const uint64_t now = ps3_ft_now();
+            ps3_ft_span(PS3_FT_K3_POST_BARRIER, spu_ls_read32(ctx, 0x1C8),
+                        wws_entry_ea, wws_post_barrier, now, now);
+        }
+@@ 1341 1
+        if (ctx->gpr[56]._u32[0] != 0) {
+            if (ctx->gpr[52]._u32[0] == 0x11114C00u && PS3_FT_ON())
+                wws_post_barrier = ctx->gpr[62]._u32[0];
+            ctx->pc = 0x24B8; g_spu_trampoline_fn = pm_wwsjob_spu_func_000024B8; return;
+        }
+@@ 1355 0
+        if (PS3_FT_ON()) {
+            const uint32_t counter_ea = ctx->gpr[62]._u32[0];
+            const uint32_t list_ea = ctx->gpr[52]._u32[0];
+            const int same = wws_dependency.counter_ea == counter_ea &&
+                             wws_dependency.list_ea == list_ea;
+            if (ctx->gpr[56]._u16[0] == 0) {
+                if (list_ea == 0x11114C00u)
+                    wws_post_barrier = counter_ea;
+                if (same && wws_dependency.start) {
+                    ps3_ft_span(PS3_FT_WWS_DEPENDENCY, spu_ls_read32(ctx, 0x1C8), counter_ea, list_ea,
+                                wws_dependency.start, ps3_ft_now());
+                    wws_dependency.start = 0;
+                }
+            } else if (!same || !wws_dependency.start) {
+                wws_dependency.start = ps3_ft_now();
+                wws_dependency.counter_ea = counter_ea;
+                wws_dependency.list_ea = list_ea;
+            }
+        }
+@@ 1426 0
+        if (PS3_FT_ON()) {
+            const uint64_t now = ps3_ft_now();
+            ps3_ft_span(PS3_FT_WWS_DECREMENT, spu_ls_read32(ctx, 0x1C8),
+                        ctx->gpr[5]._u32[0] + ctx->gpr[0]._u32[0],
+                        ctx->gpr[10]._u16[0], now, now);
+        }
+@@ 2035 0
+        unsigned tag_polls = 0;
+@@ 2038 1
+        if (ctx->gpr[3]._u32[0] == 0) {
+            if (++tag_polls == 4096 && PS3_FT_ON())
+                fprintf(stderr, "[wws-tag-wait] list=%08X lane=%u tagmask=%08X status=%08X "
+                        "parked=%08X notified=%08X events=%08X event_mask=%08X irq=%u "
+                        "tag5_lsa=%05X tag5_remaining=%u tag5_dest=%05X tag5_cmd=%02X\n",
+                        spu_ls_read32(ctx, 0x1410), spu_ls_read32(ctx, 0x1C8),
+                        ctx->mfc_tag_mask, ctx->mfc_tag_status, ctx->list_stall_mask,
+                        ctx->list_stall_stat, spu_event_load(ctx), ctx->event_mask, ctx->int_enable,
+                        ctx->list_stall_elem_lsa[5], ctx->list_stall_remaining[5],
+                        ctx->list_stall_dest_lsa[5], ctx->list_stall_cmd[5]);
+            goto loc_00002CF0;
+        }
+@@ 2384 0
+        wws_load_start = PS3_FT_ON() ? ps3_ft_now() : 0;
+        if (wws_load_start) {
+            wws_load_slot = ctx->gpr[4]._u32[0];
+            wws_load_entry_ea = wws_entry_ea;
+        }
+@@ 2395 0
+        if (wws_load_start) wws_load_ea = ctx->gpr[0]._u32[0];
+@@ 2446 0
+        const uint64_t ready = PS3_FT_ON() ? ps3_ft_now() : 0;
+        wws_post_body.wall = 0;
+        /* A guest job can leave its host call frame without returning to it.
+         * End at the next run selection on the same worker/context. The
+         * interval includes policy work and any wait after the preceding job. */
+        if (ready && wws_post_interval.wall) {
+            if (wws_post_interval.ctx == ctx &&
+                wws_post_interval.worker == spu_ls_read32(ctx, 0x1C8)) {
+                const uint64_t cpu_end = wws_thread_cpu_ns();
+                const uint64_t elapsed = wws_post_interval.cpu && cpu_end >= wws_post_interval.cpu
+                    ? (cpu_end - wws_post_interval.cpu) / 1000u : UINT64_MAX;
+                ps3_ft_span(PS3_FT_WWS_JOB, wws_post_interval.worker, wws_post_interval.signature,
+                            elapsed < UINT32_MAX ? (u32)elapsed : UINT32_MAX,
+                            wws_post_interval.wall, ready);
+            }
+            wws_post_interval.wall = 0;
+        }
+        const uint64_t load = ready && wws_load_slot == spu_ls_read32(ctx, 0x12D0) ? wws_load_start : 0;
+@@ 2497 1
+        {
+            const uint32_t target = ctx->gpr[5]._u32[0];
+            const int image = ctx->image_id;
+            const uint32_t base = ready ? spu_ls_read32(ctx, 0x1320) : 0;
+            const uint32_t signature = ready && base <= SPU_LS_SIZE - 36 &&
+                spu_ls_read32(ctx, base + 32) == 0xc0dec0deu ? spu_ls_read32(ctx, base) : 0;
+            const uint64_t dispatch = signature ? ps3_ft_now() : 0;
+            uint32_t worker = 0;
+            uint32_t list = 0;
+            if (signature) {
+                worker = spu_ls_read32(ctx, 0x1C8);
+                list = spu_ls_read32(ctx, 0x1410);
+                if (load)
+                    ps3_ft_span(PS3_FT_WWS_LOAD, worker, signature, wws_load_ea, load, ready);
+                if (load && (signature == 0x4226ac02u ||
+                    (list == 0x11118d80u && (signature == 0x43188602u || signature == 0x42ec5602u))))
+                    ps3_ft_span(PS3_FT_WWS_CLAIM, worker, wws_load_entry_ea, list, load, load);
+                ps3_ft_span(PS3_FT_WWS_READY, worker, signature, list, ready, dispatch);
+            }
+            wws_load_start = 0;
+            ctx->gpr[0] = spu_link(0x32B0);
+            ctx->int_enable = 1;
+            ctx->pc = target;
+            ctx->host_depth++;
+            if (signature && (list == 0x11114C00u ||
+                              signature == 0x43188602u || signature == 0x42ec5602u ||
+                              signature == 0x431b3802u || signature == 0x4376be02u ||
+                              signature == 0x43e33602u || signature == 0x43ce2202u ||
+                              signature == 0x4358da02u || signature == 0x438abc02u ||
+                              signature == 0x43ab3202u || signature == 0x4216f802u ||
+                              signature == 0x438a5402u || signature == 0x43d34e02u ||
+                              signature == 0x43442e02u || signature == 0x43a39802u)) {
+                wws_post_interval.ctx = ctx;
+                wws_post_interval.worker = worker;
+                wws_post_interval.signature = signature;
+                wws_post_interval.wall = ps3_ft_now();
+                wws_post_interval.cpu = wws_thread_cpu_ns();
+            }
+            spu_indirect_branch(ctx);
+            spu_drain_call(ctx, 0x32B0);
+            ctx->host_depth--;
+            spu_img_restore(ctx, image);
+        }

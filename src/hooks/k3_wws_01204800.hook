@@ -1,0 +1,36 @@
+sha256 5e9058e6beb9330b87f5df2561f5960ce627db6834de237968d95d9a83b53e0b
+@@ 3 0
+#include <stdlib.h>
+@@ 4 0
+/* Killzone 3 profiling hooks at the native job boundary and hot loop. */
+extern unsigned long long ps3_ms_now(void);
+static SPU_THREAD_LOCAL int trace_wws = -1;
+static SPU_THREAD_LOCAL unsigned long long trace_job_start;
+static SPU_THREAD_LOCAL unsigned trace_job_count;
+static SPU_THREAD_LOCAL unsigned trace_loop_count;
+
+static inline void trace_wws_return(uint32_t target)
+{
+    if (!trace_job_start) return;
+    fprintf(stderr, "[k3-wws] sig=4252CE02 entry=04080 end_pc=%05X start_ms=%llu end_ms=%llu\n",
+            target & SPU_LS_MASK, trace_job_start, ps3_ms_now());
+    trace_job_start = 0;
+}
+@@ 52 0
+        if (trace_wws < 0) trace_wws = getenv("K3_WWS_TIMING") != NULL;
+        /* The audio manager can launch thousands of jobs per second. */
+        if (trace_wws) {
+            trace_job_start = 0;
+            if ((++trace_job_count & 127u) == 1) {
+                trace_job_start = ps3_ms_now();
+                fprintf(stderr, "[k3-wws-enter] sig=4252CE02 ms=%llu\n", trace_job_start);
+            }
+        }
+@@ 147 0
+        trace_wws_return(ctx->gpr[0]._u32[0]);
+@@ 185 0
+        trace_wws_return(ctx->gpr[0]._u32[0]);
+@@ 37080 0
+        if (trace_wws < 0) trace_wws = getenv("K3_WWS_TIMING") != NULL;
+        if (trace_wws && (++trace_loop_count & 4095u) == 1)
+            fprintf(stderr, "[k3-wws-loop] pc=17500 ms=%llu\n", ps3_ms_now());

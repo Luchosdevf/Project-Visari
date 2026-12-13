@@ -1,0 +1,1626 @@
+diff --git a/libs/video/tests/test_gcm_flip_stream.c b/libs/video/tests/test_gcm_flip_stream.c
+index 455e2c65780fb8731fbe40433533765bf36110c4..171d9d716d268a565698c367f9a1998db1602c85 100644
+--- a/libs/video/tests/test_gcm_flip_stream.c
++++ b/libs/video/tests/test_gcm_flip_stream.c
+@@ -47,9 +47,30 @@ void rsx_raise_user_cmd(uint32_t arg) { (void)arg; }
+ void ppu_dump_bctrl_ring(uint32_t n, const char* why) { (void)n; (void)why; }
+ void ppu_dump_guest_stack(ppu_context* c, const char* why) { (void)c; (void)why; }
+ void rsx_state_init(rsx_state* state) { (void)state; }
+-int  rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (void)method; (void)data; return 0; }
+-int  rsx_draw_engine_enabled(void) { return 0; }
+-void rsx_draw_engine_method(u32 method, u32 arg) { (void)method; (void)arg; }
++static u32 recorded_methods[2], recorded_arguments[2], recorded_count;
++int rsx_process_method(rsx_state* state, u32 method, u32 data)
++{
++    (void)state;
++    if (method >= NV4097_SET_TRANSFORM_CONSTANT &&
++        method <= NV4097_SET_TRANSFORM_CONSTANT + 4u && recorded_count < 2) {
++        recorded_methods[recorded_count] = method;
++        recorded_arguments[recorded_count++] = data;
++    }
++    return 0;
++}
++static int engine;
++#if defined(__linux__) && defined(TEST_TRANSFORM_STREAM)
++static rsx_dispatch* active_bank;
++rsx_dispatch* rsx_draw_engine_transform_bank(void) { return active_bank; }
++#endif
++static u32 engine_words, last_method, last_arg;
++int  rsx_draw_engine_enabled(void) { return engine; }
++void rsx_draw_engine_method(u32 method, u32 arg)
++{
++    engine_words++;
++    last_method = method;
++    last_arg = arg;
++}
+ void rsx_draw_engine_note_flip(u32 buffer_id) { (void)buffer_id; }
+ void rsx_draw_engine_guest_read(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
+ void rsx_draw_engine_guest_wrote(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
+@@ -95,6 +116,10 @@ static void check(int ok, const char* what)
+ 
+ int main(void)
+ {
++#if defined(__linux__) && defined(TEST_TRANSFORM_STREAM)
++    setenv("GCM_FIFO_TRANSFORM_STREAM","1",1);
++    unsetenv("RSX_CONST_LOG");
++#endif
+     setvbuf(stdout, NULL, _IONBF, 0);
+     const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
+     vm_base = (uint8_t*)calloc(1, vm_size);
+@@ -205,6 +230,100 @@ int main(void)
+     p = GCM_PENDING_TAKE();
+     check(!(p & 2), "once");
+ 
++    /* Contiguous incrementing packet, followed by a non-incrementing packet
++     * with its second argument in a non-contiguous IO mapping. */
++    const u32 constant = NV4097_SET_TRANSFORM_CONSTANT;
++    const u32 linear = 0x00210000u;
++    vm_write32(gcm_io2ea(linear), (2u << 18) | constant);
++    vm_write32(gcm_io2ea(linear + 4u), 0x11223344u);
++    vm_write32(gcm_io2ea(linear + 8u), 0x55667788u);
++    s_fifo_getoff = linear;
++    vm_write32(GCM_CONTROL_GUEST_ADDR, linear + 12u);
++    cellGcm_rsx_process_fifo();
++    check(recorded_count == 2 && recorded_methods[0] == constant &&
++          recorded_methods[1] == constant + 4u && recorded_arguments[0] == 0x11223344u &&
++          recorded_arguments[1] == 0x55667788u && s_fifo_getoff == linear + 12u,
++          "a published contiguous packet preserves method order and endian");
++
++    const u32 crossing = 0x002FFFF8u;
++    s_ea_address_table[3] = 0x009u;
++    recorded_count = 0;
++    vm_write32(gcm_io2ea(crossing), 0x40000000u | (2u << 18) | constant);
++    vm_write32(gcm_io2ea(crossing + 4u), 0xA1B2C3D4u);
++    vm_write32(gcm_io2ea(crossing + 8u), 0x10203040u);
++    s_fifo_getoff = crossing;
++    vm_write32(GCM_CONTROL_GUEST_ADDR, crossing + 12u);
++    cellGcm_rsx_process_fifo();
++    check(recorded_count == 2 && recorded_methods[0] == constant &&
++          recorded_methods[1] == constant && recorded_arguments[0] == 0xA1B2C3D4u &&
++          recorded_arguments[1] == 0x10203040u && s_fifo_getoff == crossing + 12u,
++          "a packet crossing into a different IO page keeps translating each word");
++
++    static rsx_state mirror;
++    engine = 1;
++    u32 words = 0;
++    const u32 ea = gcm_io2ea(linear);
++    vm_write32(ea + 4, RSX_MAX_VERTEX_CONSTANTS - 1);
++    for (u32 i = 0; i < 8; i++) vm_write32(ea + 8 + 4*i, 0x7fc01234u + i);
++    int ok = gcm_custom_packet(&mirror, linear, linear + 40, ea, 0,
++                               NV4097_SET_TRANSFORM_CONSTANT_LOAD, 9, 4, 1, 1, &words);
++    u32 bits[4];
++    memcpy(bits, mirror.vertex_constants[RSX_MAX_VERTEX_CONSTANTS-1], sizeof bits);
++    check(ok && words == 9 && engine_words == 9 && last_method == constant + 28 &&
++          last_arg == 0x7fc0123bu && mirror.vertex_constants_dirty &&
++          mirror.vertex_constants_lo == RSX_MAX_VERTEX_CONSTANTS-1 &&
++          mirror.vertex_constants_hi == RSX_MAX_VERTEX_CONSTANTS-1 &&
++          bits[0] == 0x7fc01234u && bits[3] == 0x7fc01237u,
++          "LOAD plus constants preserves NaN payloads and clips only the legacy destination");
++    mirror.vp_ucode_write = sizeof mirror.vp_ucode - 4;
++    vm_write32(ea + 4, 0x11223344);
++    ok = gcm_custom_packet(&mirror, linear, linear + 12, ea, 0,
++                           NV4097_SET_TRANSFORM_PROGRAM, 2, 0, 1, 1, &words);
++    check(ok && words == 11 && engine_words == 11 && mirror.vp_dirty &&
++          mirror.vp_ucode_bytes == sizeof mirror.vp_ucode &&
++          mirror.vp_ucode_write == sizeof mirror.vp_ucode &&
++          !memcmp(mirror.vp_ucode + sizeof mirror.vp_ucode - 4, "\x44\x33\x22\x11", 4),
++          "NI program writes stop at the byte cursor limit while engine receives both");
++#if defined(__linux__) && defined(TEST_TRANSFORM_STREAM)
++    static rsx_dispatch bank, reference;
++    static rsx_state expected;
++    active_bank = &bank;
++    memset(&mirror,0,sizeof mirror);
++    int same = 1;
++    srand(381);
++    for (unsigned trial=0; trial<4096 && same; trial++) {
++        const int program = trial & 1;
++        const u32 step = trial & 2 ? 4 : 0;
++        const u32 first = program ? NV4097_SET_TRANSFORM_PROGRAM : NV4097_SET_TRANSFORM_CONSTANT_LOAD;
++        const u32 limit = program ? 32 : 33;
++        const u32 start = trial%5 ? rand()%limit : 0;
++        const u32 count = 1+rand()%(step ? limit-start : 64);
++        const u32 method = first+start*4;
++        const u32 id = (program ? NV4097_SET_TRANSFORM_PROGRAM_LOAD : NV4097_SET_TRANSFORM_CONSTANT_LOAD)/4;
++        bank.regs[id] = reference.regs[id] = trial%11 ? (u32)rand()%560 : 0xfffffffeu;
++        mirror.transform_constant_load = expected.transform_constant_load = rand()%520;
++        mirror.vp_ucode_write = expected.vp_ucode_write = 4*(rand()%(sizeof mirror.vp_ucode/4+1));
++        for (u32 i=0;i<count;i++) vm_write32(ea+4+i*4,(u32)rand() ^ ((u32)rand()<<16));
++        u32 consumed = 0;
++        if (!gcm_custom_packet(&mirror,linear,linear+4*(count+1),ea,0,
++                               method,count,step,1,1,&consumed) || consumed != count) {
++            same = 0;
++            break;
++        }
++        for (u32 i=0;i<count;i++) {
++            const u32 m = method+i*step, arg = vm_read32(ea+4+i*4);
++            rsx_dispatch_method(&reference,m,arg);
++            if (program) rsx_store_program_word(&expected,arg);
++            else if (m == NV4097_SET_TRANSFORM_CONSTANT_LOAD) expected.transform_constant_load=arg;
++            else {
++                const u32 word=(m-constant)/4;
++                rsx_store_constant_word(&expected,expected.transform_constant_load+word/4,word%4,arg);
++            }
++        }
++        same = !memcmp(&bank,&reference,sizeof bank) && !memcmp(&expected,&mirror,sizeof mirror);
++    }
++    check(same,"4096 transform packets preserve dispatcher, counters and legacy mirror");
++#endif
+     printf("[gcm_flip_stream] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
+     free(vm_base);
+     return fails ? 1 : 0;
+diff --git a/libs/video/tests/test_gcm_get_on_jump.c b/libs/video/tests/test_gcm_get_on_jump.c
+index c63febe410cbcfabedb8698628832ec5535af02c..acb9821bc736cab11ed0b1b55efca4c7be18a4ff 100644
+--- a/libs/video/tests/test_gcm_get_on_jump.c
++++ b/libs/video/tests/test_gcm_get_on_jump.c
+@@ -40,10 +40,18 @@ void rsx_state_init(rsx_state* state) { (void)state; }
+ /* Records where the control register's get stood when each probe method ran. */
+ #define PROBE_METHOD 0x1EE0u
+ static u32 seen_get[8], seen_n;
++static u32 packet_probe_ea, packet_probe_count;
++static u32 packet_probe_methods[4], packet_probe_values[4];
+ int  rsx_process_method(rsx_state* state, u32 method, u32 data)
+ {
+     (void)state;
+     if (method == PROBE_METHOD && data < 8) { seen_get[data] = vm_read32(GCM_CONTROL_GUEST_ADDR + 4); seen_n++; }
++    if (packet_probe_ea && method >= PROBE_METHOD + 4 && method <= PROBE_METHOD + 12 &&
++        packet_probe_count < 4) {
++        packet_probe_methods[packet_probe_count] = method;
++        packet_probe_values[packet_probe_count++] = data;
++        if (packet_probe_count == 1) vm_write32(packet_probe_ea, 0x22222222u);
++    }
+     return 0;
+ }
+ int  rsx_draw_engine_enabled(void) { return 0; }
+@@ -101,6 +109,7 @@ static u32 put_probe(u32 io, u32 arg)
+ int main(void)
+ {
+     setvbuf(stdout, NULL, _IONBF, 0);
++    setenv("GCM_FIFO_PARK_RESYNC", "0", 1);
+     const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
+     vm_base = (uint8_t*)calloc(1, vm_size);
+     if (!vm_base) { puts("FAIL: guest VM alloc"); return 1; }
+@@ -128,6 +137,68 @@ int main(void)
+     check(seen_get[2] == SEG_B, "get does not move with every method");
+     check(vm_read32(ctrl + 4) == b, "after the pass, get is put");
+ 
++    /* The guest publishes PUT before linking the parked render segment.
++     * The pending methods must still run if the patch is late. */
++    const u32 seg_c = SEG_B + 0x100u;
++    vm_write32(ctrl, put_probe(seg_c, 3));
++    cellGcm_rsx_process_fifo();
++    Sleep(70);
++    cellGcm_rsx_process_fifo();
++    check(vm_read32(ctrl + 4) == b && seen_n == 3, "strict park waits for the guest's link");
++    gw32(IO_ADDR + b, seg_c | 1u);
++    cellGcm_rsx_process_fifo();
++    check(seen_n == 4 && seen_get[3] == seg_c, "patched new-format jump runs the pending segment");
++
++    /* Killzone 3 copies a rendered surface from local memory to an IO-mapped
++     * texture using a single linear NV0039 line, with both pitches zero. */
++    const u32 copy_io = seg_c + 8;
++    const u32 source = 0x80000;
++    const u32 dest_io = 0x90000;
++    s_config.localAddress = source;
++    s_config.localSize = 128;
++    uint8_t expected[32];
++    for (unsigned i = 0; i < sizeof expected; ++i) expected[i] = (uint8_t)(i + 1);
++    memcpy(vm_base + source, expected, sizeof expected);
++    const u32 copy_words[] = {
++        (2u << 18) | 0x2184, 0xFEED0000u, 0xFEED0001u,
++        (8u << 18) | 0x230C, 0, dest_io, 0, 0, sizeof expected, 1, 0x101, 0,
++    };
++    for (unsigned i = 0; i < sizeof copy_words / sizeof copy_words[0]; ++i)
++        gw32(IO_ADDR + copy_io + i * 4, copy_words[i]);
++    vm_write32(ctrl, copy_io + sizeof copy_words);
++    cellGcm_rsx_process_fifo();
++    check(memcmp(vm_base + IO_ADDR + dest_io, expected, sizeof expected) == 0,
++          "NV0039 copies a zero-pitch linear region between the DMA locations");
++
++    const u32 packet_io = copy_io + sizeof copy_words;
++    const u32 inc = PROBE_METHOD + 4, repeated = PROBE_METHOD + 12;
++    gw32(IO_ADDR + packet_io, (2u << 18) | inc);
++    gw32(IO_ADDR + packet_io + 4, 0x11111111u);
++    gw32(IO_ADDR + packet_io + 8, 0);
++    gw32(IO_ADDR + packet_io + 12, 0x40000000u | (2u << 18) | repeated);
++    gw32(IO_ADDR + packet_io + 16, 0x33333333u);
++    gw32(IO_ADDR + packet_io + 20, 0x44444444u);
++    packet_probe_ea = IO_ADDR + packet_io + 8;
++    vm_write32(ctrl, packet_io + 24);
++    cellGcm_rsx_process_fifo();
++    const u32 wanted_methods[] = { inc, inc + 4, repeated, repeated };
++    const u32 wanted_values[] = { 0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u };
++    check(packet_probe_count == 4 &&
++          memcmp(packet_probe_methods, wanted_methods, sizeof wanted_methods) == 0 &&
++          memcmp(packet_probe_values, wanted_values, sizeof wanted_values) == 0,
++          "incrementing and non-incrementing packets execute in order without prefetch");
++
++    /* The ring tail can call into a published SPU segment beyond PUT. The
++     * custom packet reader must not move or truncate the segment at PUT. */
++    const u32 tail = packet_io + 24, head = tail + 4, external = seg_c + 0x2000;
++    gw32(IO_ADDR + tail, external | 1u);
++    const u32 return_io = put_probe(external, 4);
++    gw32(IO_ADDR + return_io, head | 1u);
++    vm_write32(ctrl, head);
++    cellGcm_rsx_process_fifo();
++    check(seen_n == 5 && seen_get[4] == external && vm_read32(ctrl + 4) == head,
++          "a linked segment above PUT executes and returns to the ring head");
++
+     printf("[gcm_get_on_jump] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
+     free(vm_base);
+     return fails ? 1 : 0;
+diff --git a/libs/video/tests/test_rsx_draw_engine.c b/libs/video/tests/test_rsx_draw_engine.c
+index aee6109f1ae0d857afaa00fa11202c8aaab4be48..49fc19dd26a0c6218605928a7df9bb4651eba9fb 100644
+--- a/libs/video/tests/test_rsx_draw_engine.c
++++ b/libs/video/tests/test_rsx_draw_engine.c
+@@ -72,6 +72,7 @@ typedef struct {
+     int n_color_create, n_color_release, n_color_seeded;
+     int n_depth_create, n_depth_snapshot;
+     int n_pipeline_create;
++    u32 ps_first;
+     rsx_be_render_state pipeline_rs;   /* the last pipeline's render state */
+     int n_draw, n_clear_color, n_clear_ds, n_present;
+     u32 cleared[STUB_MAX_CLEARED];
+@@ -196,7 +197,10 @@ static void stub_bind_vs(void* u, const void* d, u32 n)
+     if (d && n >= RSX_DSP_NUM_CONSTANTS * 16u + sizeof stub.vp_xf)
+         memcpy(stub.vp_xf, (const u8*)d + RSX_DSP_NUM_CONSTANTS * 16u, sizeof stub.vp_xf);
+ }
+-static void stub_bind_ps(void* u, const void* d, u32 n) { (void)u; (void)d; (void)n; }
++static void stub_bind_ps(void* u, const void* d, u32 n) {
++    (void)u;
++    if (n >= 4) memcpy(&stub.ps_first, d, 4);
++}
+ 
+ static void stub_bind_textures(void* u, const u32* tex,
+                                const rsx_be_sampler_desc* smp, u32 mask)
+@@ -293,7 +297,17 @@ static void stub_readback(void* u, u32 s, u32 x, u32 y, u32 w, u32 h,
+         }
+ }
+ 
+-/* Every depth target reads back as 0.5, which Z24S8 stores as 0x800000. */
++static float depth_sample(u32 i)
++{
++    static const u32 edge[] = {0x3f000000,0x3f800000,0x3f7fffff,0x80000000,
++                               0x7fc00001,0x7f800000,0xff800000,0x00000001};
++    u32 bits = i < 8 ? edge[i] : i * 2654435761u;
++    if (i >= 8 && (i & 1)) bits = 0x3f000000 | (bits & 0x007fffff);
++    float f;
++    memcpy(&f, &bits, sizeof f);
++    return f;
++}
++
+ static int stub_depth_readback(void* u, u32 d, u32 x, u32 y, u32 w, u32 h,
+                                float* out, u32 pitch)
+ {
+@@ -301,10 +315,23 @@ static int stub_depth_readback(void* u, u32 d, u32 x, u32 y, u32 w, u32 h,
+     stub.n_depth_readback++;
+     for (u32 r = 0; r < h; r++)
+         for (u32 c = 0; c < w; c++)
+-            *(float*)((u8*)out + (size_t)r * pitch + c * 4u) = 0.5f;
++            *(float*)((u8*)out + (size_t)r * pitch + c * 4u) = depth_sample(r*w+c);
+     return 0;
+ }
+ 
++static int mapped_depth_calls;
++static int stub_depth_mapped(void* u, u32 d, u32 x, u32 y, u32 w, u32 h,
++                             rsx_be_depth_consume consume, void* context)
++{
++    float* rows = malloc((size_t)w*h*sizeof(float));
++    if (!rows) return -1;
++    ++mapped_depth_calls;
++    stub_depth_readback(u, d, x, y, w, h, rows, w*4);
++    int rc = consume(context, rows);
++    free(rows);
++    return rc;
++}
++
+ /* The last rectangle pushed into a colour target, its first pixel and the
+  * first 64 bytes of its first row. */
+ static struct { int n; u32 surface, x, y, w, h; u8 first[4]; u8 row[64]; } g_written;
+@@ -353,6 +380,7 @@ static const rsx_draw_backend g_stub_backend = {
+     .present = stub_present,
+     .readback = stub_readback,
+     .depth_readback = stub_depth_readback,
++    .depth_readback_mapped = stub_depth_mapped,
+ };
+ 
+ /* ---- driving the engine -------------------------------------------------- */
+@@ -664,6 +692,16 @@ static void test_texture_cache(void)
+     CHECK(stub.n_texture_create == creates + 1,
+           "the least recently used entry was the one evicted");
+ 
++    const u32 single_level = stub.bound_tex[0];
++    m(M_TEX_UNIT + 0x04, 2u | (2u << 4) | ((0x85u | 0x20u) << 8) | (2u << 16));
++    draw_triangle();
++    CHECK(stub.n_texture_create == creates + 2 && stub.bound_tex[0] != single_level,
++          "a different mip count needs a separate image");
++    bind_texture_unit(RSX_LOCATION_MAIN, TEX_OFFSET);
++    draw_triangle();
++    CHECK(stub.n_texture_create == creates + 2 && stub.bound_tex[0] == single_level,
++          "restoring the original mip count reuses its image");
++
+     engine_down();
+ }
+ 
+@@ -704,6 +742,12 @@ static void test_texture_sparse_rehash(void)
+     memset(tex, 0x11, BIG_TEX_BYTES);
+     draw_triangle();
+     CHECK(stub.n_texture_create == 1, "the big texture is uploaded");
++    tex[3000] ^= 0x55;
++    rsx_draw_engine_guest_wrote(RSX_LOCATION_LOCAL, BIG_TEX_OFFSET + 3000, 0, 1, 1);
++    draw_triangle();
++    CHECK(stub.n_texture_create == 1, "a different memory space does not invalidate the texture");
++    rsx_draw_engine_guest_wrote(RSX_LOCATION_MAIN, BIG_TEX_OFFSET + 3000, 0, 1, 1);
++    CHECK(frames_to_notice(0) == 0, "an interior DMA write is visible in the same frame");
+ 
+     /* What the per-frame sparse check sees is noticed in the next frame:
+      * a whole rewrite, a byte inside one of the sampled 64-byte blocks (one
+@@ -749,6 +793,38 @@ static void test_texture_sparse_rehash(void)
+ 
+ /* ---- 4. the pipeline key ------------------------------------------------- */
+ 
++static void test_program_rewrite(void)
++{
++    engine_up();
++    /* Single-instruction VP and FP MOV with an inline constant. Keep the
++     * addresses and lengths unchanged even when rewriting either program. */
++    m(0x1e9c, 0);
++    m(0xb80, 0); m(0xb84, 0); m(0xb88, 0); m(0xb8c, 1);
++    u8* fp = vm_base + TEX_OFFSET;
++    memset(fp, 0, 32);
++    fp[0] = 0x1e; fp[1] = 1; fp[2] = 1; fp[5] = 2;
++    fp[18] = 0x3f; fp[19] = 0x80;
++    m(0x8e4, TEX_OFFSET | 2u);
++    draw_triangle();
++    const u32 original = stub.bound_pipeline;
++    draw_triangle();
++    CHECK(original && stub.ps_first == 0x3f800000u && stub.n_pipeline_create == 1,
++          "repeated guest programs retain inline constants");
++    fp[18] = 0x40;
++    draw_triangle();
++    CHECK(stub.ps_first == 0x40800000u && original == stub.bound_pipeline,
++          "rewriting a literal updates its binding without replacing the pipeline");
++    fp[2] = 3;
++    draw_triangle();
++    CHECK(stub.n_pipeline_create == 2 && stub.bound_pipeline != original,
++          "same-length fragment opcode replacement is detected");
++    m(0x1e9c, 0); m(0xb80, 1);
++    draw_triangle();
++    CHECK(stub.n_pipeline_create == 3 && stub.n_draw == 5,
++          "same-length vertex replacement is detected");
++    engine_down();
++}
++
+ static void test_pipeline_key(void)
+ {
+     printf("-- pipeline key\n");
+@@ -854,6 +930,26 @@ static void test_pipeline_key(void)
+           "the pipeline is built with COLOR_MASK_MRT and BLEND_ENABLE_MRT");
+ 
+     engine_down();
++
++    /* Revisit in a different order so collisions cannot masquerade as hits
++     * on the most recently constructed pipeline. */
++    engine_up();
++    u32 handles[4096];
++    for (u32 mask = 0; mask < 4096; ++mask) {
++        m(0x0370, mask << 4);
++        draw_triangle();
++        handles[mask] = stub.bound_pipeline;
++    }
++    int matched = 1;
++    for (u32 n = 0; n < 4096; ++n) {
++        const u32 mask = (n * 2539u) & 4095u;
++        m(0x0370, mask << 4);
++        draw_triangle();
++        if (!handles[mask] || stub.bound_pipeline != handles[mask]) matched = 0;
++    }
++    CHECK(matched && stub.n_pipeline_create == 4096 && stub.n_draw == 8192,
++          "4096 MRT states recover their original pipelines in shuffled order");
++    engine_down();
+ }
+ 
+ /* ---- 5. restart cuts and topology expansion ------------------------------ */
+@@ -1155,6 +1251,34 @@ static void test_transfer_coherence(void)
+     CHECK(rd[0] == 0x44 && rd[1] == 0x11 && rd[2] == 0x22 && rd[3] == 0x33 &&
+           rd[4] == 0x44 && rd[7] == 0x33,
+           "the surface's R,G,B,A pixels land in guest memory as A8R8G8B8");
++
++    /* NV0039 describes two pitched rows as one contiguous span. */
++    memset(rd, 0xEE, 2u * 1024u + 4u);
++    rsx_draw_engine_guest_read(RSX_LOCATION_LOCAL, 0x40000u + 1024u, 0, 512u, 1u);
++    CHECK(rd[0] == 0x44 && rd[1024] == 0x44 && rd[2047] == 0x33 && rd[2048] == 0xEE,
++          "zero-pitch readback resolves both rows and preserves the next row");
++    memset(&g_written, 0, sizeof g_written);
++    rsx_draw_engine_guest_wrote(RSX_LOCATION_LOCAL, 0x40000u + 1024u, 0, 512u, 1u);
++    CHECK(g_written.n == 1 && g_written.surface == surface &&
++          g_written.x == 0 && g_written.y == 1 && g_written.w == 256 && g_written.h == 2,
++          "zero-pitch upload updates both rows of the destination surface");
++    engine_down();
++}
++
++static void test_semaphore_main_surface(void)
++{
++    engine_up();
++    m(M_CONTEXT_DMA_COLOR_A, DMA_MAIN);
++    m(M_COLOR_A_PITCH, 1024u);
++    m(M_CLEAR_BUFFERS, 0xF0u);
++    u8* pixel = vm_base + 0x40000u;
++    memset(pixel, 0, 4);
++    m(0x1D74, 0u);
++    CHECK(memcmp(pixel, "\x44\x11\x22\x33", 4) == 0,
++          "texture-read release makes the main-memory render visible to the guest");
++    pixel[0] = 0x80;
++    m(0x1D70, 0u);
++    CHECK(pixel[0] == 0x80, "another release preserves guest writes to a clean surface");
+     engine_down();
+ }
+ 
+@@ -1420,6 +1544,16 @@ static void test_depth_read_as_color(void)
+     CHECK(z[0] == 0x80 && z[1] == 0x00 && z[2] == 0x00 && z[3] == 0x00,
+           "guest memory holds depth 0.5 laid out as Z24S8 (%02X %02X %02X %02X)",
+           z[0], z[1], z[2], z[3]);
++    for (u32 i = 0; i < 256*256; ++i) {
++        const double d = depth_sample(i);
++        const u32 expected = !(d > 0) ? 0 : d >= 1 ? 0xffffff : (u32)(d*16777215.0 + 0.5);
++        const u8* p = z + i*4;
++        if (p[0] != (expected>>16) || p[1] != (u8)(expected>>8) ||
++            p[2] != (u8)expected || p[3]) {
++            CHECK(0, "Z24S8 mismatch at pixel %u", i);
++            break;
++        }
++    }
+     CHECK(stub.n_texture_create == uploads + 1 &&
+           stub.bound_tex[0] == stub.last_created_texture,
+           "the unit samples a texture decoded from those bytes");
+@@ -1431,6 +1565,52 @@ static void test_depth_read_as_color(void)
+     engine_down();
+ }
+ 
++static void test_depth_pitch_z16(void)
++{
++    /* Odd width, a scalar tail, and offset rows exercise unaligned stores.
++     * Include NaNs, subnormals and nontrivial quantization on both halves. */
++    enum { W = 253, H = 251, PITCH = 514 };
++    mapped_depth_calls = 0;
++    engine_up();
++    u8* z = vm_base + GUEST_LOCAL_EA + ZETA_OFFSET;
++    memset(z, 0x5a, (H+1)*PITCH);
++    m(M_SURFACE_CLIP_H, W << 16);
++    m(M_SURFACE_CLIP_V, H << 16);
++    m(M_CONTEXT_DMA_ZETA, DMA_LOCAL);
++    m(M_SURFACE_FORMAT, 8u | (1u << 5));
++    m(M_ZETA_OFFSET, ZETA_OFFSET);
++    m(M_ZETA_PITCH, PITCH);
++    m(M_COLOR_A_OFFSET, ZETA_OFFSET);
++    m(M_COLOR_MASK, 0u);
++    m(M_DEPTH_TEST, 1u);
++    m(M_DEPTH_WRITE, 1u);
++    draw_triangle();
++    m(M_COLOR_MASK, 0x01010101u);
++    m(M_DEPTH_TEST, 0u);
++    m(M_DEPTH_WRITE, 0u);
++    m(M_COLOR_A_OFFSET, 0x90000u);
++    bind_texture_unit(RSX_LOCATION_LOCAL, ZETA_OFFSET);
++    draw_triangle();
++    CHECK(stub.n_depth_readback == 1, "one Z16 readback (%d)", stub.n_depth_readback);
++    const char* mapped = getenv("PS3_RSX_MAPPED_DEPTH");
++    CHECK(mapped_depth_calls == (mapped && !strcmp(mapped, "1")),
++          "expected depth path, mapped calls: %d", mapped_depth_calls);
++    for (u32 r=0; r<=H; ++r) {
++        for (u32 c=0; c<PITCH/2; ++c) {
++            const float d = depth_sample(r*W+c);
++            const u32 ref = r==H || c>=W ? 0x5a5au :
++                !(d>0.f) ? 0u : d>=1.f ? 65535u : (u32)(d*65535.f+0.5f);
++            const u8* p = z + r*PITCH + 2*c;
++            if (p[0] != (ref>>8) || p[1] != (u8)ref) {
++                CHECK(0, "Z16 or padding mismatch at %u,%u", c, r);
++                engine_down();
++                return;
++            }
++        }
++    }
++    engine_down();
++}
++
+ static void test_color_read_as_float(void)
+ {
+     printf("-- colour target read as X32_FLOAT\n");
+@@ -1456,6 +1636,26 @@ static void test_color_read_as_float(void)
+     engine_down();
+ }
+ 
++static void test_color_read_as_rectangle(void)
++{
++    engine_up();
++    m(M_COLOR_A_PITCH, 1024u);
++    m(M_CLEAR_BUFFERS, 0xF0u);
++    const u32 surface = stub.last_created_color;
++    u8* pixel = vm_base + GUEST_LOCAL_EA + 0x40000u;
++    memset(pixel, 0, 2048u);
++    m(M_COLOR_A_OFFSET, 0x90000u);
++    bind_texture_unit(RSX_LOCATION_LOCAL, 0x40000u);
++    m(M_TEX_UNIT + 0x18, (128u << 16) | 128u);
++    m(0x1840, 1024u);
++    draw_triangle();
++    CHECK(stub.bound_tex[0] == stub.last_created_texture && stub.bound_tex[0] != surface,
++          "a smaller texture at the render-target pitch binds a separate view of the pixels");
++    CHECK(memcmp(pixel, "\x44\x11\x22\x33", 4) == 0 && pixel[512] == 0 && pixel[1024] == 0x44,
++          "the texture contains the top-left rectangle with the original row pitch");
++    engine_down();
++}
++
+ /* The register-based fullscreen compositor has no array or inline stream.
+  * Capture each position completion with the attributes current at that time. */
+ static void immediate_vertex(float x, float y, float u, float v)
+@@ -1611,6 +1811,7 @@ int main(void)
+     test_texture_cache();
+     test_texture_sparse_rehash();
+     test_pipeline_key();
++    test_program_rewrite();
+     test_restart_expansion();
+     test_indexed_draws();
+     test_scissor();
+@@ -1618,13 +1819,16 @@ int main(void)
+     test_custom_guest_mapping();
+     test_queued_flip_buffer();
+     test_transfer_coherence();
++    test_semaphore_main_surface();
+     test_transfer_rows();
+     test_transfer_reads_fp16();
+     test_inline_array();
+     test_depth_clear_value();
+     test_antialiased_surface();
+     test_depth_read_as_color();
++    test_depth_pitch_z16();
+     test_color_read_as_float();
++    test_color_read_as_rectangle();
+     test_immediate_compositor();
+     test_immediate_packed_zero_and_inline();
+ 
+diff --git a/libs/video/tests/test_texture_layout.c b/libs/video/tests/test_texture_layout.c
+index b2f93a7bbd36e5f3d05207c0546cfba4e62c39b6..ddb33530afc96d17ed00ebfc0a0768f05265cfe1 100644
+--- a/libs/video/tests/test_texture_layout.c
++++ b/libs/video/tests/test_texture_layout.c
+@@ -517,27 +517,29 @@ static void test_decode_swizzled(void)
+ }
+ 
+ /* Two-byte texels deswizzle as a unit: both bytes move together. */
+-static void test_decode_g8b8_swizzled(void)
++static void test_decode_g8b8_swizzled(u32 w, u32 h)
+ {
+     rsx_tex_layout L;
+-    rsx_texture_layout(FMT_G8B8, 4, 4, &L);
++    rsx_texture_layout(FMT_G8B8, w, h, &L);
+     CHECK_EQ(L.bytes_per_texel, 2);
+     CHECK(L.swizzled);
+ 
+     u8 src[32];
+-    for (u32 y = 0; y < 4; y++)
+-        for (u32 x = 0; x < 4; x++) {
+-            u32 o = rsx_swizzle_offset(x, y, 2, 2) * 2;
+-            src[o + 0] = (u8)(0x10 + y * 4 + x);
+-            src[o + 1] = (u8)(0x80 + y * 4 + x);
++    const u32 l2w = rsx_log2_ceil(w), l2h = rsx_log2_ceil(h);
++    for (u32 y = 0; y < h; y++)
++        for (u32 x = 0; x < w; x++) {
++            u32 o = rsx_swizzle_offset(x, y, l2w, l2h) * 2;
++            src[o + 0] = (u8)(0x10 + y * w + x);
++            src[o + 1] = (u8)(0x80 + y * w + x);
+         }
+ 
+-    u8 dst[4 * 16];
+-    rsx_texture_decode(dst, 16, src, 4, 4, &L, 0);
+-    for (u32 y = 0; y < 4; y++)
+-        for (u32 x = 0; x < 4; x++) {
+-            CHECK_EQ(dst[y * 16 + x * 2 + 0], 0x10 + y * 4 + x);
+-            CHECK_EQ(dst[y * 16 + x * 2 + 1], 0x80 + y * 4 + x);
++    u8 dst[16 * 36];
++    const u32 pitch = w * 2 + 4;
++    rsx_texture_decode(dst, pitch, src, w, h, &L, 0);
++    for (u32 y = 0; y < h; y++)
++        for (u32 x = 0; x < w; x++) {
++            CHECK_EQ(dst[y * pitch + x * 2 + 0], 0x10 + y * w + x);
++            CHECK_EQ(dst[y * pitch + x * 2 + 1], 0x80 + y * w + x);
+         }
+ }
+ 
+@@ -658,13 +660,13 @@ static void test_remap_force_zero_and_one(void)
+     CHECK_EQ(m[B_], 2);
+ }
+ 
+-/* G8B8 has two real channels, presented as {G,R,G,R}. */
++/* Raw G,B bytes in the host texture are presented as {G,B,G,B} on RSX. */
+ static void test_remap_g8b8_lanes(void)
+ {
+     u8 m[4];
+     rsx_texture_component_remap(0xAAE4u, FMT_G8B8, m);
+-    CHECK_EQ(m[A_], 1); CHECK_EQ(m[R_], 0);
+-    CHECK_EQ(m[G_], 1); CHECK_EQ(m[B_], 0);
++    CHECK_EQ(m[A_], 0); CHECK_EQ(m[R_], 1);
++    CHECK_EQ(m[G_], 0); CHECK_EQ(m[B_], 1);
+ 
+     /* The LN flag must not change the crossbar decode. */
+     u8 n[4];
+@@ -781,7 +783,11 @@ int main(void)
+     test_log2_ceil();
+     test_decode_argb_linear();
+     test_decode_swizzled();
+-    test_decode_g8b8_swizzled();
++    test_decode_g8b8_swizzled(4, 4);
++    test_decode_g8b8_swizzled(8, 2);
++    test_decode_g8b8_swizzled(2, 8);
++    test_decode_g8b8_swizzled(16, 1);
++    test_decode_g8b8_swizzled(1, 16);
+     test_decode_compressed_is_verbatim();
+     test_decode_rejects_nonsense();
+     test_remap_identity();
+diff --git a/libs/video/tests/test_vertex_fetch_plan.c b/libs/video/tests/test_vertex_fetch_plan.c
+index 79f3cc66d58cc3fc5018f2ed64e060759dc70a0d..9007282028936b0b56978cecf7493f679de14a66 100644
+--- a/libs/video/tests/test_vertex_fetch_plan.c
++++ b/libs/video/tests/test_vertex_fetch_plan.c
+@@ -128,6 +128,68 @@ static void random_plan(rsx_vertex_fetch_plan* plan, int use_inline,
+     }
+ }
+ 
++static void check_vector_fetch(void)
++{
++#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
++    if (!__builtin_cpu_supports("avx2")) return;
++    enum { N = 97 };
++    rsx_vertex_ref refs[N];
++    u8 batch[N*32], scalar[N*32];
++    for (u32 trial = 0; trial < 2800; ++trial) {
++        rsx_vertex_fetch_plan plan = {0};
++        rsx_vertex_layout_plan_init(&plan.layout, 0x101);
++        rsx_vertex_fetch_attr* a = &plan.attr[0];
++        a->desc.type = 1 + trial%7;
++        a->desc.size = 1 + (trial/7)%4;
++        a->elem_size = rsx_vertex_attrib_size(a->desc.type, a->desc.size);
++        a->stride = a->elem_size + rnd()%5;
++        a->stable_first = 7;
++        a->stable_last = 7 + N - 1;
++        u32 bytes = a->stride*(N-1) + a->elem_size;
++        u8* input = malloc(bytes);
++        for (u32 i=0; i<bytes; ++i) input[i] = (u8)rnd();
++        a->stable_base = input;
++        plan.attr[8].default_value[1] = 0.25f;
++        for (u32 i=0; i<N; ++i) {
++            refs[i].vertex_id = 0xfffffu + (i ? rnd()%N : N-1);
++            refs[i].base_index = 8;
++            CHECK(rsx_vertex_fetch_one(&plan, &refs[i], scalar+i*32), "scalar %u", trial);
++        }
++        CHECK(rsx_vertex_fetch_batch(&plan, refs, N, batch) &&
++              !memcmp(scalar, batch, sizeof batch), "batch %u type %u size %u",
++              trial, a->desc.type, a->desc.size);
++        a->desc.frequency = 2;
++        CHECK(!rsx_vertex_fetch_batch(&plan, refs, N, batch), "divided fallback %u", trial);
++        free(input);
++    }
++    printf("2800 AVX2 batches compared with scalar vertex fetch\n");
++#endif
++}
++
++static void check_dense_remap(void)
++{
++    static rsx_vertex_ref a[131072], b[131072];
++    rsx_vertex_remap hash = {0}, dense = {0};
++    for (u32 trial = 0; trial < 512; ++trial) {
++        const u32 count = trial ? 1 + rnd() % 4096 : 131072;
++        const u32 base = rnd();
++        const u32 mask = trial % 2 ? 255 : 65535;
++        for (u32 i = 0; i < count; ++i) {
++            a[i].base_index = base;
++            a[i].vertex_id = (trial ? rnd() : i) & mask;
++        }
++        memcpy(b, a, count * sizeof(*a));
++        u32 na, nb;
++        int ok = rsx_vertex_remap_build(&hash, a, count, &na) &&
++                 rsx_vertex_remap_u16(&dense, b, count, &nb);
++        CHECK(ok && na == nb && !memcmp(a, b, na * sizeof(*a)) &&
++              !memcmp(hash.occurrence_to_unique, dense.occurrence_to_unique,
++                      count * sizeof(u32)), "dense remap trial %u", trial);
++    }
++    rsx_vertex_remap_destroy(&dense);
++    rsx_vertex_remap_destroy(&hash);
++}
++
+ int main(void)
+ {
+     enum { PLANS = 6000, MAXV = 200 };
+@@ -167,6 +229,8 @@ int main(void)
+         }
+     }
+ 
++    check_dense_remap();
++    check_vector_fetch();
+     printf("test_vertex_fetch_plan: %d plans, %d stable ranges (%d divided), %d failure(s)\n",
+            PLANS, stable, divided, fails);
+     if (stable < PLANS || divided < 100) {
+diff --git a/runtime/spu/tests/gen_test_shufb.py b/runtime/spu/tests/gen_test_shufb.py
+index d753b30d06976792439fe42178cea58a39410bf3..399c3055b57e332c2b301008426a8f1cbb9f1ead 100644
+--- a/runtime/spu/tests/gen_test_shufb.py
++++ b/runtime/spu/tests/gen_test_shufb.py
+@@ -10,15 +10,15 @@ def ri16(op9, i16, rt): return w(((op9 & 0x1FF) << 23) | ((i16 & 0xFFFF) << 7) |
+ def rr(op11, rb, ra, rt): return w(((op11 & 0x7FF) << 21) | ((rb & 0x7F) << 14) | ((ra & 0x7F) << 7) | (rt & 0x7F))
+ def ch(op11, channel, rt): return w(((op11 & 0x7FF) << 21) | ((channel & 0x1F) << 7) | (rt & 0x7F))
+ def rrr(op4, rt, ra, rb, rc):
+-    # MSB->LSB: op4(4) | rc(7) | rb(7) | ra(7) | rt(7)
+-    return w(((op4 & 0xF) << 28) | ((rc & 0x7F) << 21) | ((rb & 0x7F) << 14)
+-             | ((ra & 0x7F) << 7) | (rt & 0x7F))
++    # MSB->LSB: op4(4) | rt(7) | rb(7) | ra(7) | rc(7)
++    return w(((op4 & 0xF) << 28) | ((rt & 0x7F) << 21) | ((rb & 0x7F) << 14)
++             | ((ra & 0x7F) << 7) | (rc & 0x7F))
+ 
+ b = b""
+ b += ri16(0x81, 0x7FFF, 3)       # il   r3, 0x7FFF       (irrelevant)
+ b += ri16(0x81, 0x7FFE, 4)       # il   r4, 0x7FFE       (irrelevant)
+ b += ri16(0x83, 0xC0E0, 5)       # ilh  r5, 0xC0E0       -> word[i] = 0xC0E0C0E0
+-b += rrr(0x8, 6, 3, 4, 5)        # shufb r6, r3, r4, r5
++b += rrr(0xB, 6, 3, 4, 5)        # shufb r6, r3, r4, r5
+ b += ch(0x10D, 28, 6)            # wrch SPU_WrOutMbox, r6
+ b += rr(0x000, 0, 0, 0)          # stop
+ 
+diff --git a/runtime/spu/tests/spu_interp_selftest.c b/runtime/spu/tests/spu_interp_selftest.c
+index 21bc39e7cf6c47eacaf10225acae4b14e560ecd2..eafe5fd26d60daceee4cb84e19e64a564faba42d 100644
+--- a/runtime/spu/tests/spu_interp_selftest.c
++++ b/runtime/spu/tests/spu_interp_selftest.c
+@@ -77,9 +77,16 @@ int main(void) {
+     memset(&dc, 0, sizeof dc);
+     spu_context_init(&dc, 0);
+     memcpy(dc.ls, PROG, sizeof PROG);
+-    spu_interp_run_until(&dc, 0, 4);
+-    assert(dc.pc == 4 && dc.gpr[2]._u32[0] == 5 && dc.gpr[3]._u32[0] == 0);
+-
++    spu_interp_run_until(&dc, 0, 4);
++    assert(dc.pc == 4 && dc.gpr[2]._u32[0] == 5 && dc.gpr[3]._u32[0] == 0);
++
++    /* An unlifted job honors its return PC and its instruction budget. */
++    dc.image_id = -1;
++    assert(spu_interp_run_job(&dc, 4, 10) == 4);
++    assert(dc.pc == 4 && dc.status == SPU_STATUS_RUNNING);
++    assert(spu_interp_run_job(&dc, 8, 1) == 4);
++    assert(dc.pc == 4 && dc.status == SPU_STATUS_STOPPED_BY_HALT);
++
+     printf("spu_interp_selftest: PASS\n");
+     return 0;
+ }
+diff --git a/runtime/spu/tests/test_mfc_resume_elements.c b/runtime/spu/tests/test_mfc_resume_elements.c
+index 2a930b50b9eea5ebc0579974c4f74285fbc58db0..92fe51a84aa981d825d2d1ad5c7f5c38222bd434 100644
+--- a/runtime/spu/tests/test_mfc_resume_elements.c
++++ b/runtime/spu/tests/test_mfc_resume_elements.c
+@@ -32,6 +32,7 @@ void spu_lockline_unlock(void) {}
+ void spu_lockguard_check(spu_context* c,uint32_t ea,const uint8_t* p,uint32_t n,const char* what)
+ { (void)c;(void)ea;(void)p;(void)n;(void)what; }
+ void spu_ch_wake(spu_context* c) { (void)c; }
++void spu_halt(spu_context* c) { (void)c; abort(); }
+ 
+ static void check(int ok,const char* what)
+ { if(!ok){fprintf(stdout,"FAIL: %s\n",what);exit(2);} }
+diff --git a/runtime/spu/tests/test_spu_float_neon.c b/runtime/spu/tests/test_spu_float_neon.c
+index ac634cd9270291ad563201621322e26551d9288b..70edee7b396ba6024a42a7455e52e85a6ad45f7e 100644
+--- a/runtime/spu/tests/test_spu_float_neon.c
++++ b/runtime/spu/tests/test_spu_float_neon.c
+@@ -1,7 +1,8 @@
+ /* The vector spu_fa/fs/fm/fma/fms/fnms (NEON, or AVX2 on x86) must be bit-identical to the scalar
+  * references (spu_*_ref) for every input: random words, ordinary floats, the
+  * normal/extended-range boundaries, zeros and denormals, mixed per lane.
+- * Prints a rough speed comparison too. Build on arm64, or on x86 with AVX2 (-mavx2 -mfma):
++ * Prints a rough speed comparison too. On x86, use -mavx2 or test runtime
++ * dispatch by defining SPU_AVX2_DISPATCH without -mavx2:
+  *   cc -O2 -I.. -I../.. -I../../.. test_spu_float_neon.c -o t && ./t */
+ #include "../spu_helpers.h"
+ #include <stdio.h>
+@@ -31,7 +32,8 @@ static uint32_t rnd_float(void)
+ 
+ int main(void)
+ {
+-#if !defined(__ARM_NEON) && !(defined(__AVX2__) && !defined(SPU_SCALAR_HELPERS))
++#if !defined(__ARM_NEON) && \
++    !((defined(__AVX2__) || defined(SPU_AVX2_DISPATCH)) && !defined(SPU_SCALAR_HELPERS))
+     puts("test_spu_float_neon: no NEON or AVX2, nothing to compare");
+     return 0;
+ #else
+@@ -64,6 +66,20 @@ int main(void)
+     if (bad) { printf("test_spu_float_neon: %ld mismatches in %ld cases\n", bad, N); return 1; }
+     printf("test_spu_float_neon: ok (%ld random cases)\n", N);
+ 
++    /* Lanes just below Smin flush to positive zero, including after
++     * cancellation. Lanes exactly at Smin keep their sign. */
++    {
++        const u128 a = {._u32 = {0x80800000u, 0x00800001u, 0x00800000u, 0x80800000u}};
++        const u128 b = {._u32 = {0x3f7fffffu, 0x3f800000u, 0x3f800000u, 0x3f800000u}};
++        const u128 c = {._u32 = {0, 0x80800000u, 0x807fffffu, 0x00000001u}};
++        const u128 want = {._u32 = {0, 0, 0x00800000u, 0x80800000u}};
++        const u128 got = spu_fma(a, b, c);
++        if (memcmp(&got, &want, sizeof got) != 0) {
++            puts("test_spu_float_neon: incorrect flush at Smin");
++            return 1;
++        }
++    }
++
+     /* fma's fast path trusts a double sum unless it was rounded (TwoSum error != 0) AND landed
+      * on a 24-bit boundary. Random operands almost never reach either side of that test, so aim
+      * at it: products of short (dyadic) significands, plus an addend that is either dyadic too
+diff --git a/runtime/spu/tests/test_spu_helpers.c b/runtime/spu/tests/test_spu_helpers.c
+index 026470656fb6be724b3bc08fef05690757bcb2f1..ff4f011137ac4ffd93d0fde83a41f228b1b6eb3d 100644
+--- a/runtime/spu/tests/test_spu_helpers.c
++++ b/runtime/spu/tests/test_spu_helpers.c
+@@ -422,6 +422,26 @@ static void test_float_fused(void) {
+  * Float compares: extended range, any two zeros equal, and the vector forms
+  * bit for bit against the _ref loops
+  * ===========================================================================*/
++static void test_unsigned_float_conversions(void) {
++    TEST("cfltu: unsigned saturation and the 2^31 conversion split");
++    EXPECT_EQ(spu_cfltu(make128_words(0x4effffff, 0x4f000000, 0x4f7fffff, 0x4f800000), 173),
++              make128_words(0x7fffff80, 0x80000000, 0xffffff00, 0xffffffff));
++    TEST("cfltu: negative, denormal, fractional and extended-range operands");
++    EXPECT_EQ(spu_cfltu(make128_words(0xbf800000, 0x007fffff, 0x3fffffff, 0x7fc00000), 173),
++              make128_words(0, 0, 1, 0xffffffff));
++    TEST("cuflt: truncates unsigned integers instead of rounding up");
++    EXPECT_EQ(spu_cuflt(make128_words(0, 0x01000003, 0x80000000, 0xffffffff), 155),
++              make128_words(0, 0x4b800001, 0x4f000000, 0x4f7fffff));
++    TEST("scaled unsigned conversions still use the guest scale");
++    EXPECT_EQ(spu_cfltu(spu_cuflt(spu_il(31), 150), 168), spu_il(31));
++    TEST("cfltu: scale eight truncates and saturates at the adjusted thresholds");
++    EXPECT_EQ(spu_cfltu(make128_words(0x3b7fffff, 0x3b800000, 0x4b7fffff, 0x4b800000), 165),
++              make128_words(0, 1, 0xffffff00, 0xffffffff));
++    TEST("cuflt: scale minus eight preserves truncation and positive zero");
++    EXPECT_EQ(spu_cuflt(make128_words(0, 1, 0x01000003, 0xffffffff), 147),
++              make128_words(0, 0x3b800000, 0x47800001, 0x4b7fffff));
++}
++
+ static uint32_t cmp_rand(uint32_t* s) { *s = *s * 1664525u + 1013904223u; return *s; }
+ static void test_float_compares(void) {
+     TEST("fceq: +0, -0 and denormals are all zero");
+@@ -499,6 +519,7 @@ int main(void) {
+     test_fsmbi();
+     test_sign_extend();
+     test_float_fused();
++    test_unsigned_float_conversions();
+     test_float_compares();
+ 
+     printf("\nSPU helper tests: %d passed, %d failed\n", g_pass, g_fail);
+diff --git a/runtime/spu/tests/test_spu_interpreter_handoff.c b/runtime/spu/tests/test_spu_interpreter_handoff.c
+index aa13676223f741616746455db398915988ead878..835608d77faf8358ebbabc3a0c0f0fb53f3f1c3d 100644
+--- a/runtime/spu/tests/test_spu_interpreter_handoff.c
++++ b/runtime/spu/tests/test_spu_interpreter_handoff.c
+@@ -13,6 +13,8 @@ uint8_t* vm_base;
+ uint32_t ppu_vm_size;
+ extern void spu_begin_image(int);
+ extern void spu_register_function(uint32_t, void (*)(spu_context*));
++extern void spu_overlay_register_sig_region(const uint8_t[16], uint32_t, uint32_t, int);
++extern spu_lifted_fn spu_lookup(uint32_t, int);
+ extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+ extern void spu_halt(spu_context*);
+ static spu_context ctx;
+@@ -29,6 +31,21 @@ static void helper(spu_context* c) {
+     c->gpr[10] = spu_ai(c->gpr[10], 1);
+     SPU_RET(c);
+ }
++static void return_r7(spu_context* c) { SPU_RET_REG(c, 7); }
++static void check_bi_targets(void) {
++    spu_context* c = &ctx;
++    c->host_depth = 1;
++    c->gpr[0]._u32[0] = 0x99797245u;
++    helper(c);
++    assert(c->pc == 0x17244 && c->gpr[0]._u32[0] == 0x99797245u);
++    assert(!g_spu_trampoline_fn);
++    c->host_depth = 0;
++    c->gpr[7]._u32[0] = 0xfffc0903u;
++    return_r7(c);
++    assert(c->pc == 0x900 && c->gpr[7]._u32[0] == 0xfffc0903u);
++    assert(g_spu_trampoline_fn == spu_indirect_branch);
++    g_spu_trampoline_fn = NULL;
++}
+ /* This is a valid registered entry which a nested call's return boundary must
+  * NOT execute: the corresponding host frame owns its continuation. */
+ static void wrong_continuation(spu_context* c) {
+@@ -50,10 +67,98 @@ static void nested_entry(spu_context* c) {
+     c->gpr[20]._u32[0]++;
+     finish(c);
+ }
++/* Many images share a code buffer. Exercise both ordered wildcard cases,
++ * repeated entries, sparse holes, a changed resident owner and more pages
++ * than the optional direct lookup can hold. No function should execute. */
++static void check_registry(void) {
++    check_bi_targets();
++    spu_begin_image(0);
++    spu_register_function(0x200, finish);
++    spu_begin_image(77);
++    spu_register_function(0x200, helper);
++    spu_register_function(0x204, helper);
++    spu_register_function(0x204, finish);
++    spu_begin_image(0);
++    spu_register_function(0x204, finish);
++    assert(spu_lookup(0x200, 77) == finish);
++    assert(spu_lookup(0x204, 77) == helper);
++    assert(spu_lookup(0x204, 0) == helper);
++    assert(spu_lookup(0x204, 78) == finish);
++    assert(spu_lookup(0x208, 77) == NULL);
++    for (int id = 1; id <= 10; ++id) {
++        spu_begin_image(id);
++        for (unsigned addr = 0; addr < SPU_LS_SIZE; addr += 256) {
++            spu_register_function(addr + 252, id & 1 ? helper : finish);
++            spu_register_function(addr + 252, wrong_continuation);
++            spu_register_function(addr + 128, tail_entry);
++        }
++    }
++    for (int id = 1; id <= 10; ++id) {
++        for (unsigned addr = 0; addr < SPU_LS_SIZE; addr += 256) {
++            assert(spu_lookup(addr + 252, id) == (id & 1 ? helper : finish));
++            assert(spu_lookup(addr + 128, id) == tail_entry);
++            assert(spu_lookup(addr + 248, id) == NULL);
++        }
++    }
++    ctx.image_id = 1;
++    assert(spu_lifted_lookup(&ctx, 0x40fc) == helper);
++    ctx.resident_code[2].image_id = 2;
++    ctx.resident_code[2].lsa = 0x4000;
++    ctx.resident_code[2].size = 256;
++    assert(spu_lifted_lookup(&ctx, 0x40fc) == finish);
++    assert(spu_lifted_lookup(&ctx, 0x41fc) == helper);
++    ctx.resident_code[2].image_id = 0;
++    assert(spu_lifted_lookup(&ctx, 0x40fc) == helper);
++    spu_begin_image(256);
++    spu_register_function(0x40fc, tail_entry);
++    assert(spu_lookup(0x40fc, 256) == tail_entry);
++    spu_begin_image(255);
++    spu_register_function(0x40fd, tail_entry);
++    spu_register_function(SPU_LS_SIZE, finish);
++    assert(spu_lookup(0x40fd, 255) == tail_entry);
++    assert(spu_lookup(SPU_LS_SIZE, 255) == finish);
++    puts("registry PASS");
++}
++/* The active image ends at 0x240. Issue a real MFC GET from interpreted
++ * instructions above it; the very next branch must see the new owner. */
++static void check_dma_rejoin(void) {
++    static uint8_t guest[0x10000];
++    vm_base = guest;
++    ppu_vm_size = sizeof guest;
++    const uint32_t target = 0x8000;
++    guest[0x2000] = 0xc0;
++    guest[0x2001] = 0xde;
++    spu_begin_image(80);
++    spu_register_function(target, helper);
++    spu_overlay_register_sig_region(guest + 0x2000, target, 512, 80);
++    const unsigned channels[] = { MFC_LSA, MFC_EAH, MFC_EAL, MFC_Size, MFC_TagID, MFC_Cmd };
++    const uint32_t args[] = { target, 0, 0x2000, 512, 3, 0x40 };
++    for (unsigned i = 0; i < 6; ++i) {
++        ctx.gpr[10+i] = spu_splat_u32(args[i]);
++        word(0x4000+4*i, 0x21a00000u | (channels[i]<<7) | (10+i));
++    }
++    word(0x4018, 0x30000000u | (target<<5));
++    /* A drain can stop at an unregistered interior instruction, including
++     * one above the current image's last entry. Never skip this check. */
++    assert(spu_interp_run_until(&ctx, 0x4000, 0x4004) == 0x4004);
++    assert(ctx.pc == 0x4004 && g_spu_interp_steps == 1);
++    assert(spu_interp_run(&ctx, 0x4000) == target);
++    assert(ctx.pc == target && ctx.status == SPU_STATUS_RUNNING);
++    assert(spu_lifted_lookup(&ctx, target) == helper && g_spu_interp_steps == 7);
++    ctx.gpr[12] = spu_splat_u32(0x3000); /* overwrite with unregistered STOP 0 */
++    assert(spu_interp_run(&ctx, 0x4000) == 0);
++    assert(ctx.pc == target+4 && ctx.status == SPU_STATUS_STOPPED_BY_STOP);
++    assert(!spu_lifted_lookup(&ctx, target) && g_spu_interp_steps == 8);
++    spu_begin_image(0);
++    spu_register_function(target, finish);
++    assert(spu_interp_run(&ctx, 0x4018) == target && g_spu_interp_steps == 1);
++    puts("resident-dma PASS");
++}
+ int main(int argc, char** argv) {
+     assert(argc == 2);
+     const char* mode = argv[1];
+     spu_context_init(&ctx, 0);
++    if (!strcmp(mode, "registry")) { check_registry(); return 0; }
+     ctx.image_id = 77;
+     ctx.policy_mode = 1; /* live policy APIs are below the unlifted job */
+     ctx.status = SPU_STATUS_RUNNING;
+@@ -62,6 +167,7 @@ int main(int argc, char** argv) {
+     if (strcmp(mode, "nested-return-unlifted"))
+         spu_register_function(0x204, wrong_continuation);
+     spu_register_function(0x240, finish);
++    if (!strcmp(mode, "resident-dma")) { check_dma_rejoin(); return 0; }
+     if (!strcmp(mode, "top-zero")) spu_register_function(0, finish);
+     if (!strcmp(mode, "negative-stepcap")) {
+         ctx.image_id = -1;
+diff --git a/runtime/spu/tests/test_spu_lifted_start.c b/runtime/spu/tests/test_spu_lifted_start.c
+index 7f5ef56f3ec342de3881d2a4948fff1c28db2c01..f352b04eb677684d4deacebd3a9c19364983b4aa 100644
+--- a/runtime/spu/tests/test_spu_lifted_start.c
++++ b/runtime/spu/tests/test_spu_lifted_start.c
+@@ -103,6 +103,7 @@ int64_t lv2_spu_lock_line_classify(uint32_t a, uint64_t f) { (void)a; (void)f; r
+ #include "../spu_helpers.h"
+ void spu_wrch(spu_context*, uint32_t, u128);
+ void spu_overlay_register_region(uint32_t, uint32_t, int);
++void spu_overlay_register_sig_region(const uint8_t[16], uint32_t, uint32_t, int);
+ void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
+ 
+ /* The lifted-code registry (spu_channels.c), which the test registers into. */
+@@ -393,10 +394,18 @@ static void test_resident_code_regions(void)
+     spu_register_function(b, code_stale);
+     spu_begin_image(0);
+     spu_overlay_register_region(0x500000, 0x400, 81);
+-    spu_overlay_register_region(0x600000, 0x400, 82);
++    static const uint8_t signature[16] = { 0xc0, 0xde, 0xc0, 0xde };
++    spu_overlay_register_sig_region(signature, b, 0x400, 82);
+     ctx->image_id = 83;
+     spu_overlay_note_get(ctx, 0x500000, ctx->ls + a, 0x100);
+-    spu_overlay_note_get(ctx, 0x600000, ctx->ls + b, 0x100);
++    memcpy(ctx->ls + b + 0x800, signature, sizeof signature);
++    spu_overlay_note_get(ctx, 0x600000, ctx->ls + b + 0x800, 0x400);
++    check(spu_lifted_lookup(ctx, b) == code_stale,
++          "DMA signature at the wrong LS base does not select its lift");
++    memcpy(ctx->ls + b, signature, sizeof signature);
++    spu_overlay_note_get(ctx, 0x600000, ctx->ls + b, 0x400);
++    check(spu_lifted_lookup(ctx, b) == code_b,
++          "the interpreter rejoins the streamed lift at its registered LS base");
+     spu_overlay_note_get(ctx, 0x500100, ctx->ls + a + 0x100, 0x100);
+     ctx->pc = a; spu_indirect_branch(ctx);
+     check(ctx->gpr[3]._u32[0] == 81, "first streamed job survives second job and continuation DMA");
+@@ -668,6 +677,20 @@ static void test_registry_capacity(void)
+           "an entry at the old 65536 cap is retained (it used to be dropped)");
+     check(spu_lookup(BASE + (N - 1u) * 4u, IMG) == tiny_spu_entry,
+           "the last entry, well past the old cap, is retained");
++
++    const uint32_t local = SPU_LS_SIZE - 0x100u;
++    spu_begin_image(0);
++    spu_register_function(local, tiny_spu_entry);
++    spu_begin_image(IMG);
++    spu_register_function(local, code_stale);
++    spu_register_function(local + 8u, code_stale);
++    spu_begin_image(0);
++    check(spu_lookup(local, IMG) == tiny_spu_entry,
++          "the first registered wildcard still precedes an exact image match");
++    check(spu_lookup(local + 4u, IMG) == NULL,
++          "an LS address between registered entries stays unlifted");
++    check(spu_lookup(local + 8u, IMG) == code_stale,
++          "the exact image's LS entry is found");
+ }
+ 
+ /* Short list elements occupy separate quadwords in LS. The effective
+diff --git a/runtime/spu/tests/test_spu_lockline_peer.c b/runtime/spu/tests/test_spu_lockline_peer.c
+index 4bf08693dff6eae8743cb7656e58b8bc388ecc01..721b85f718116d37d5ca218e2ffff4191b76ad01 100644
+--- a/runtime/spu/tests/test_spu_lockline_peer.c
++++ b/runtime/spu/tests/test_spu_lockline_peer.c
+@@ -415,9 +415,34 @@ static void test_ack_keeps_a_concurrent_raise(void)
+     CHECK(g_a.resv_valid == 0);
+ }
+ 
+-/* ===========================================================================
+- * main
+- * ===========================================================================*/
++/* Several SPUs reserving distinct lines within one shared bitmap byte.
++ * No lost updates to a shared counter or to the individual reservation bits. */
++static uint32_t commits;
++static void* lock_worker(void* arg)
++{
++    const uint32_t addr = 0x60000u + (uint32_t)(uintptr_t)arg * 128u;
++    for (unsigned n = 0; n < 20000; ++n) {
++        spu_lockline_lock();
++        spu_coh_reserve(NULL, addr);
++        ++commits;
++        spu_lockline_unlock();
++    }
++    return NULL;
++}
++static void test_contention(void)
++{
++    TEST("shared reservations survive lock contention");
++    pthread_t threads[6];
++    for (uintptr_t i = 0; i < 6; ++i)
++        if (pthread_create(&threads[i], NULL, lock_worker, (void*)i)) abort();
++    for (unsigned i = 0; i < 6; ++i) {
++        if (pthread_join(threads[i], NULL)) abort();
++        CHECK(spu_coh_is_reserved(0x60000u + i * 128u));
++    }
++    CHECK(!spu_coh_is_reserved(0x60000u + 6 * 128u));
++    CHECK_EQ_U32(commits, 120000);
++}
++
+ int main(void)
+ {
+     test_putllc_breaks_peer();
+@@ -427,6 +452,7 @@ int main(void)
+     test_plain_put_elsewhere_is_quiet();
+     test_wide_put_finds_the_reserved_line();
+     test_ack_keeps_a_concurrent_raise();
++    test_contention();
+ 
+     printf("\nSPU-to-SPU lock-line coherence tests: %d passed, %d failed\n",
+            g_pass, g_fail);
+diff --git a/runtime/spu/tests/test_spu_mfc_shared_lookup.c b/runtime/spu/tests/test_spu_mfc_shared_lookup.c
+index 2be1e56f151b1a0f3fb0243fe2522462dd30e1a2..9a9ba8e0d9922ea3a1de2e08232363ed11d33065 100644
+--- a/runtime/spu/tests/test_spu_mfc_shared_lookup.c
++++ b/runtime/spu/tests/test_spu_mfc_shared_lookup.c
+@@ -92,13 +92,21 @@ int main(void)
+     fixture_lock = &s_mfc_claim_lock;
+     spu_context* ctx = calloc(1, sizeof(*ctx));
+     CHECK(ctx != NULL);
+-    (void)mfc_for(ctx);
++    mfc_for(ctx)->tag_completed = 0;
+     read_lock_case(ctx, 0);
++    CHECK(mfc_for(ctx)->tag_completed == 0);
+     read_lock_case(ctx, 1);
+     CHECK(s_mfc_slots == NULL);
+-    (void)mfc_for(ctx);
++    /* This thread still has the old TLS lookup after a different thread
++     * retired the owner. Both removal paths must invalidate that lookup. */
++    CHECK(mfc_for(ctx)->tag_completed == UINT32_MAX);
++    CHECK(s_mfc_slots && s_mfc_slots->ctx == ctx);
++    mfc_for(ctx)->queue_count = 7;
+     read_lock_case(ctx, 2);
+     CHECK(s_mfc_slots == NULL);
++    CHECK(mfc_for(ctx)->queue_count == 0);
++    CHECK(s_mfc_slots && s_mfc_slots->ctx == ctx);
++    spu_mfc_release(ctx);
+     free(ctx);
+ 
+     /* All misses reach exclusive admission before any can publish. The
+diff --git a/runtime/spu/tests/test_spu_taskset_elf_flags.c b/runtime/spu/tests/test_spu_taskset_elf_flags.c
+index 23d61ffecb4cd94947eaf158b23b0cf7dec20043..b36f6e9b91cc8a695961667218962423b0c87cdc 100644
+--- a/runtime/spu/tests/test_spu_taskset_elf_flags.c
++++ b/runtime/spu/tests/test_spu_taskset_elf_flags.c
+@@ -11,19 +11,29 @@ static LONG InterlockedExchange(volatile LONG* value, LONG replacement)
+ { LONG old = *value; *value = replacement; return old; }
+ static void Sleep(unsigned ms) { (void)ms; }
+ uint8_t* vm_base;
+-uint32_t g_ydkj_real_taskset_ea, g_ydkj_real_taskid;
+ static unsigned dispatches;
+ static const uint8_t* dispatched_image;
+ static uint32_t dispatched_size, dispatched_context;
++static uint32_t dispatched_taskset, dispatched_task;
++static int accept_dispatch;
++enum { CSTS_SIZE_FIELD = 0x1890, CSTS2_STRUCT_END = 0x2900 };
++static uint32_t vm_read32(uint32_t ea)
++{
++    const uint8_t* p = vm_base + ea;
++    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
++}
+ /* The scheduler updates the taskset's bitset line under the lock-line lock;
+  * single-threaded here, so the lock and the coherency note are no-ops. */
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
+ void spu_coh_notify_write(uint32_t ea) { (void)ea; }
+-static int spu_workload_dispatch_async(const uint8_t* image, uint32_t size, uint32_t context)
++static int spu_workload_dispatch_task(const uint8_t* image, uint32_t size, uint32_t context,
++                                     uint32_t taskset, uint32_t task)
+ {
+     dispatches++; dispatched_image = image; dispatched_size = size;
+-    dispatched_context = context; return 1;
++    dispatched_context = context;
++    dispatched_taskset = taskset; dispatched_task = task;
++    return accept_dispatch;
+ }
+ /* Taskset2 exit-code slot: these tasksets are not registered as Taskset2,
+  * where production returns without touching memory. */
+@@ -41,7 +51,8 @@ static void setup(uint32_t flags, int pending)
+     memset(vm_base, 0, 0x400000); memset(s_ts_run, 0, sizeof(s_ts_run));
+     s_ts_lock = 0; dispatches = 0; dispatched_image = NULL;
+     dispatched_size = dispatched_context = 0;
+-    g_ydkj_real_taskset_ea = g_ydkj_real_taskid = 0;
++    dispatched_taskset = dispatched_task = 0;
++    accept_dispatch = 1;
+     uint8_t* image = vm_base + ELF;
+     memcpy(image, "\177ELF", 4); image[4] = 1; image[5] = 2; image[6] = 1;
+     be16(image + 0x10, 2); be16(image + 0x12, 23); be32(image + 0x14, 1);
+@@ -63,12 +74,12 @@ int main(void)
+     for (uint32_t flags = 0; flags < 8; flags++) for (int pending = 0; pending < 2; pending++) {
+         setup(flags, pending); uint8_t before[48];
+         memcpy(before, vm_base + TASKSET + 0x80, sizeof(before));
+-        spu_taskset_task_exited(TASKSET, 127);
++        spu_taskset_task_exited(TASKSET, 127, 0);
+         CHECK(dispatches == 1, "ready/pending task dispatches with ELF metadata tags");
+         CHECK(dispatched_image == vm_base + ELF, "dispatch uses ELF base, not tagged address");
+         CHECK(dispatched_size == 100, "real parser receives synthetic ELF header");
+         CHECK(dispatched_context == CONTEXT, "context argument is preserved");
+-        CHECK(g_ydkj_real_taskset_ea == TASKSET && g_ydkj_real_taskid == 0,
++        CHECK(dispatched_taskset == TASKSET && dispatched_task == 0,
+               "requeued task keeps its taskset and slot identity");
+         CHECK(memcmp(before, vm_base + TASKSET + 0x80, sizeof(before)) == 0,
+               "TaskInfo flags and all other metadata remain unchanged");
+@@ -76,29 +87,43 @@ int main(void)
+         CHECK(vm_base[TASKSET + 0x20] == 0, "pending-ready bit consumed on submission");
+     }
+     setup(1, 0); vm_base[TASKSET + 0x30] = 0;
+-    spu_taskset_task_exited(TASKSET, 127);
++    spu_taskset_task_exited(TASKSET, 127, 0);
+     CHECK(dispatches == 0, "disabled task is not dispatched");
+     setup(1, 0); ts_running(TASKSET)[0] = 0x80;
+-    spu_taskset_task_exited(TASKSET, 127);
++    spu_taskset_task_exited(TASKSET, 127, 0);
+     CHECK(dispatches == 0, "already running task is not duplicated");
+     setup(1, 0); vm_base[TASKSET + 0x10] = 0;
+-    spu_taskset_task_exited(TASKSET, 127);
++    spu_taskset_task_exited(TASKSET, 127, 0);
+     CHECK(dispatches == 0, "enabled task without work is not dispatched");
+     setup(1, 0); vm_base[ELF] = 0;
+-    spu_taskset_task_exited(TASKSET, 127);
++    spu_taskset_task_exited(TASKSET, 127, 0);
+     CHECK(dispatches == 0, "invalid untagged ELF is not dispatched");
+     CHECK(s_ts_run[0].running[0] == 0, "invalid ELF leaves host run table clear");
+     CHECK(vm_base[TASKSET + 0x10] == 0x80, "invalid ELF preserves ready state");
+     setup(7, 1); be32(vm_base + TASKSET + 0x94, 7);
+-    spu_taskset_task_exited(TASKSET, 127);
++    spu_taskset_task_exited(TASKSET, 127, 0);
+     CHECK(dispatches == 0, "metadata-only null ELF is not dispatched");
+     CHECK(vm_base[TASKSET + 0x20] == 0x80, "null ELF preserves pending state");
+     setup(1, 0); vm_base[TASKSET + 0x20] = 0x80; ts_running(TASKSET)[0] = 0x80;
+-    spu_taskset_task_exited(TASKSET, 0);
++    spu_taskset_task_exited(TASKSET, 0, 0);
+     CHECK(dispatches == 0, "exiting task is not restarted");
+     CHECK(vm_base[TASKSET + 0x10] == 0 && vm_base[TASKSET + 0x20] == 0 &&
+           vm_base[TASKSET + 0x30] == 0 && s_ts_run[0].running[0] == 0,
+           "real exiting task ready/pending/enabled/run state is cleared");
++    setup(4, 1);
++    spu_taskset_start_pending(TASKSET);
++    CHECK(dispatches == 0, "legacy taskset keeps its scheduler path");
++    be32(vm_base + TASKSET + CSTS_SIZE_FIELD, CSTS2_STRUCT_END);
++    be32(vm_base + TASKSET + 0x80 + 0x1C, CONTEXT | 0x32);
++    accept_dispatch = 0;
++    spu_taskset_start_pending(TASKSET);
++    CHECK(dispatches == 1 && vm_base[TASKSET + 0x20] == 0x80 &&
++          s_ts_run[0].running[0] == 0, "failed dispatch preserves pending work for retry");
++    accept_dispatch = 1;
++    spu_taskset_start_pending(TASKSET);
++    spu_taskset_start_pending(TASKSET);
++    CHECK(dispatches == 2 && dispatched_context == CONTEXT && vm_base[TASKSET + 0x20] == 0,
++          "successful retry starts one task with an untagged context EA");
+     free(vm_base);
+     printf("taskset ELF address flags: %u passed, %u failed\n", passed, failed);
+     return failed ? 1 : 0;
+diff --git a/runtime/spu/tests/test_spu_user_event_port.c b/runtime/spu/tests/test_spu_user_event_port.c
+index 26e7db3303e2c8470a76dc7573b1c66600dfee19..f9dd3d7d2b81ba558a5b9ddcdd09c2a8c33b3d03 100644
+--- a/runtime/spu/tests/test_spu_user_event_port.c
++++ b/runtime/spu/tests/test_spu_user_event_port.c
+@@ -10,6 +10,8 @@
+  *   runtime/spu/tests/test_spu_user_event_port.c -Wl,-dead_strip -pthread -o /tmp/test_spu_user_event_port
+  *   && /tmp/test_spu_user_event_port
+  */
++#include <stdint.h>
++
+ /* Syscall 14's classifier (#341) lives in lv2_lock_line.c, which pulls in the
+  * VM map table; nothing here issues syscall 14. */
+ int64_t lv2_spu_lock_line_classify(uint32_t a, uint64_t f) { (void)a; (void)f; return 0; }
+@@ -23,7 +25,14 @@ uint8_t* vm_base;
+ uint32_t ppu_vm_size;
+ void SetLastError(DWORD e) { (void)e; }                       /* the POSIX shim's condition variable reports a timeout */
+ uint32_t spurs_port_queue(uint32_t port) { (void)port; return 0; }
+-int64_t sys_event_flag_set(ppu_context* c) { (void)c; return 0; }
++static uint32_t signalled_flag;
++static uint64_t signalled_bits;
++int64_t sys_event_flag_set(ppu_context* c)
++{
++    signalled_flag = (uint32_t)c->gpr[3];
++    signalled_bits |= c->gpr[4];
++    return 0;
++}
+ 
+ /* What the delivery pushes at the queue, recorded instead of sent. */
+ static uint32_t pushed_queue, pushed_data;
+@@ -103,6 +112,18 @@ int main(void)
+     double ms;
+     uint32_t r;
+ 
++    spu.spu_group_id = 0;
++    spu_channel_write(&spu.ch_out_mbox, 9);
++    CHECK(spu_deliver_user_event(&spu, 0x8000003Fu) == 1 &&
++          signalled_flag == 9 && signalled_bits == (1ull << 63) &&
++          spu.ch_in_mbox.count == 1 && spu_channel_read(&spu.ch_in_mbox) == CELL_OK,
++          "a SPURS event flag signal routes without a thread group and acknowledges");
++    spu_channel_write(&spu.ch_out_mbox, 9);
++    CHECK(spu_deliver_user_event(&spu, 0xC0000001u) == 1 &&
++          signalled_bits == ((1ull << 63) | 2) && spu.ch_in_mbox.count == 0,
++          "a SPURS impatient event flag signal does not enqueue an acknowledgement");
++    spu.spu_group_id = grp->id;
++
+     reset(); bind_thread(0x77, 0x2A);
+     r = send_event(0x2A, &ms);
+     CHECK(r == CELL_OK && pushes == 1 && pushed_queue == 0x77 && pushed_data == 0xBEEF,
+diff --git a/runtime/spu/tests/test_spurs_job_stack.c b/runtime/spu/tests/test_spurs_job_stack.c
+index 6421a85dc053e6b5095454226e3b8dc46e329927..a4b91f7c8e2786b62e1ed7e0313ad3e623bd75fb 100644
+--- a/runtime/spu/tests/test_spurs_job_stack.c
++++ b/runtime/spu/tests/test_spurs_job_stack.c
+@@ -138,11 +138,33 @@ static void run_case(const char* name, uint16_t stack_qw, uint16_t scratch_qw)
+         fprintf(stderr, "  $sp=0x%05X cacheBuffer[0]=0x%05X\n", g_sp, g_cache_ls);
+ }
+ 
++static void snapshot_entry(spu_context* ctx)
++{
++    CHECK(ls_get32(ctx, 0) == 0x11223344u);
++    CHECK(ls_get32(ctx, ctx->gpr[4]._u32[0] + 4) == BIN_EA);
++    job_entry(ctx);
++}
++
++static void test_descriptor_reuse(void)
++{
++    TEST("a reused guest descriptor cannot change the selected job");
++    build_job(0, 0);
++    uint8_t descriptor[256];
++    memcpy(descriptor, g_guest_mem + JOB_EA, sizeof descriptor);
++    const uint8_t image[BIN_SIZE] = {0x11, 0x22, 0x33, 0x44};
++    memset(g_guest_mem + JOB_EA, 0, sizeof descriptor);
++    g_ran = g_cache_intact = 0;
++    CHECK(spu_run_spurs_job_snapshot(snapshot_entry, 7, JOB_EA, descriptor,
++                                    sizeof descriptor, image, sizeof image) == 0);
++    CHECK(g_ran && g_cache_intact);
++}
++
+ int main(void)
+ {
+     run_case("default stack (sizeStack 0)", 0, 0);
+     run_case("explicit stack, no scratch", 0x100, 0);
+     run_case("stack and scratch", 0x80, 0x40);
++    test_descriptor_reuse();
+ 
+     printf("spurs job stack: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+diff --git a/tests/test_spurs_scheduler.c b/tests/test_spurs_scheduler.c
+index e86d791bea04c391b8fa702c78b75630513daa68..6c784425ae08aa08125edc8210ef7fc3a4a78c24 100644
+--- a/tests/test_spurs_scheduler.c
++++ b/tests/test_spurs_scheduler.c
+@@ -11,6 +11,7 @@ void spu_indirect_branch(spu_context*);
+ void spu_halt(spu_context*);
+ uint8_t* vm_base;
+ uint32_t ppu_vm_size=0x20000;
++PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+ int g_resv_store_active;
+ uint32_t g_ww_lo,g_ww_hi,g_barrier_sync_watch;
+ uint32_t g_spu_image_src_ea,g_spu_image_ls_start,g_spu_image_span;
+@@ -20,6 +21,8 @@ void ps3_ww_report_inline(uint32_t a,uint64_t v,int w){(void)a;(void)v;(void)w;}
+ static atomic_uint canceled_queues;
+ void sys_event_queue_cancel_by_id(u32 id) { assert(id==3 || id==4);atomic_fetch_or(&canceled_queues,1u<<id); }
+ void sys_event_queue_uncancel_by_id(u32 id) {(void)id;}
++void ydkj_wake_all_event_flags(void) { abort(); }
++void spu_thread_publish_ctx(uint32_t tid, void* ctx) { (void)tid; (void)ctx; abort(); }
+ /* Observe the legacy bypass without substituting any policy completion. */
+ static atomic_uint unbounded_dispatches;
+ int fixture_unbounded_dispatch(const uint8_t* pm,uint32_t size,uint32_t data)
+@@ -132,6 +135,103 @@ static void register_pm(unsigned ea,unsigned byte,spu_lifted_entry_fn fn,int ima
+     memset(vm_base+ea,byte,16);
+     spu_workload_register_img(spu_workload_fingerprint(vm_base+ea,16),fn,image,"manufactured scheduler fixture");
+ }
++
++static atomic_uint priority_poll, priority_moved;
++static void priority_low(spu_context* ctx)
++{
++    ctx->pc = SPURS_PM_SELECT_WORKLOAD_LS;
++    spu_indirect_branch(ctx);
++    assert(ctx->gpr[3]._u32[0] == 1 && ctx->gpr[3]._u32[1] == 1);
++    atomic_store(&priority_poll, 1);
++    while (!atomic_load(&priority_moved)) Sleep(1);
++    ctx->pc = SPURS_PM_SELECT_WORKLOAD_LS;
++    spu_indirect_branch(ctx);
++    assert(ctx->gpr[3]._u32[0] == 0 && ctx->gpr[3]._u32[1] == 3);
++    assert(vm_read16(0x1000 + SPURS_WKL_SIGNAL1) == 0x8000);
++    finish(ctx);
++}
++
++static void priority_high(spu_context* ctx)
++{
++    assert(vm_read8(0x1000 + SPURS_WKL_READY1) == 3);
++    assert(vm_read16(0x1000 + SPURS_WKL_SIGNAL1) == 0);
++    atomic_store(&priority_moved, 2);
++    finish(ctx);
++}
++
++static void test_priority_scheduler(void)
++{
++    CellSpurs* spurs = (CellSpurs*)0x1000;
++    register_pm(0x9800,0x88,priority_high,85);
++    register_pm(0x9900,0x99,priority_low,86);
++    assert(setenv("PS3_SPURS_PRIORITY","1",1)==0);
++    assert(cellSpursInitialize(spurs,1,0,0,0)==0);
++    vm_write8(0x8020, 2);
++    assert(cellSpursAddWorkload(spurs,(u32*)0x8000,(void*)0x9800,16,0,NULL,1,1)==0);
++    assert(cellSpursAddWorkload(spurs,(u32*)0x8000,(void*)0x9900,16,0,(u8*)0x8020,1,1)==0);
++    assert(cellSpursReadyCountStore(spurs,1,1)==0);
++    wait_for(&priority_poll,1,"demand for workload 1 and ModulePoll keep-running result");
++    assert(cellSpursReadyCountStore(spurs,0,3)==0);
++    vm_write16(0x1000 + SPURS_WKL_SIGNAL1, 0x8000);
++    atomic_store(&priority_moved,1);
++    wait_for(&priority_moved,2,"priority switch and signal consumption on admission");
++    finalize(0x1000);
++
++    atomic_store(&gate,0);
++    atomic_store(&held[0],0);
++    atomic_store(&done[0],0);
++    assert(setenv("PS3_SPURS_PRIORITY_LANES","2",1)==0);
++    assert(cellSpursInitialize(spurs,3,0,0,0)==0);
++    assert(cellSpursAddWorkload(spurs,(u32*)0x8000,(void*)0x9200,16,0,NULL,1,3)==0);
++    assert(cellSpursRequestIdleSpu(0x1000,0,2)==0);
++    Sleep(20);
++    assert(atomic_load(&held[0])==0);
++    assert(cellSpursReadyCountStore(spurs,0,1)==0);
++    wait_for(&held[0],2,"ready and idle demand across two physical SPUs");
++    Sleep(20);
++    assert(atomic_load(&held[0])==2);
++    assert(vm_read8(0x1000 + SPURS_WKL_CURCONT)==2);
++    assert(vm_read8(0x1000 + SPURS_WKL_MAXCONT)==3);
++    atomic_store(&gate,1);
++    wait_for(&done[0],2,"both priority workers return");
++    finalize(0x1000);
++    assert(unsetenv("PS3_SPURS_PRIORITY_LANES")==0);
++    assert(unsetenv("PS3_SPURS_PRIORITY")==0);
++    puts("SPURS priority admission / ModulePoll / signal ownership / idle demand PASS");
++}
++
++static void test_workload_stack_argument(void)
++{
++    static ppu_context ppu;
++    ppu.gpr[1] = 0xA000;
++    g_active_ctx = &ppu;
++    assert(setenv("PS3_SPURS_STACK_MAXCONT","1",1)==0);
++    vm_write64(0xA070, 5);
++    assert(_cellSpursWorkloadAttributeInitialize(0xB000,1,0,0x9800,16,0,0,1)==0);
++    assert(vm_read32(0xB000 + WKATTR_MAX_CONT)==5);
++    ppu.gpr[1] = 0x1FFFC;
++    assert(_cellSpursWorkloadAttributeInitialize(0xB000,1,0,0x9800,16,0,0,1)==0);
++    assert(vm_read32(0xB000 + WKATTR_MAX_CONT)==1);
++    assert(unsetenv("PS3_SPURS_STACK_MAXCONT")==0);
++    g_active_ctx = NULL;
++    puts("SPURS ninth workload attribute argument / invalid stack fallback PASS");
++}
++
++static void test_mixed_scheduler(void)
++{
++    assert(setenv("PS3_SPURS_PRIORITY","multi",1)==0);
++    assert(cellSpursInitialize((CellSpurs*)0x1000,3,0,0,0)==0);
++    assert(cellSpursInitialize((CellSpurs*)0x3000,1,0,0,0)==0);
++    assert(spurs_inst_find(0x1000)->priority_scheduler);
++    assert(!spurs_inst_find(0x1000)->coordinator);
++    assert(!spurs_inst_find(0x3000)->priority_scheduler);
++    assert(spurs_inst_find(0x3000)->coordinator);
++    finalize(0x3000);
++    finalize(0x1000);
++    assert(unsetenv("PS3_SPURS_PRIORITY")==0);
++    puts("SPURS mixed priority and coordinator instances PASS");
++}
++
+ int main(void)
+ {
+     vm_base=calloc(1,ppu_vm_size);assert(vm_base);
+@@ -255,5 +355,8 @@ int main(void)
+     pthread_join(a,NULL);pthread_join(b,NULL);assert(direct_rc[0]==-2 && direct_rc[1]==0);
+     spurs_policy_release_instance(0x11000);spurs_policy_release_instance(0x12000);
+     puts("SPURS same workload/lane across instances retains separate LS and TLS exit classification PASS");
++    test_priority_scheduler();
++    test_workload_stack_argument();
++    test_mixed_scheduler();
+     free(vm_base);return 0;
+ }
+diff --git a/tools/test_gcm_flip_stream.py b/tools/test_gcm_flip_stream.py
+index 2df0db3b901a6dc22d19d78e985663b8ceba719b..48b58d9149acfaef3eaf93af0d3d05d3c5f5c201 100644
+--- a/tools/test_gcm_flip_stream.py
++++ b/tools/test_gcm_flip_stream.py
+@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix='gcm-flip-stream-') as tmp:
+     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
+                     '-ffunction-sections', '-fdata-sections',
+                     '-I' + str(root / 'include'), '-I' + str(root / 'libs/video'),
++                    '-DTEST_TRANSFORM_STREAM', str(root / 'libs/video/rsx_dispatch.c'),
+                     str(root / 'libs/video/tests/test_gcm_flip_stream.c'), *linker,
+                     '-o', str(binary)], check=True)
+     result = subprocess.run([str(binary)], timeout=30, capture_output=True, text=True)
+diff --git a/tools/test_spu_interpreter_handoff.py b/tools/test_spu_interpreter_handoff.py
+index f7699b0c0fb12c058f7e42601b9c672e03d980e0..8d8354506c3b10ef7f7bfb72c0fab8d3398bf64e 100644
+--- a/tools/test_spu_interpreter_handoff.py
++++ b/tools/test_spu_interpreter_handoff.py
+@@ -13,9 +13,12 @@ spu = root / 'runtime/spu'
+ sources = ['spu_channels.c', 'spu_drain.c', 'spu_lockstep.c', 'spu_coherency.c',
+            'spu_workload.c', 'spurs_policy.c', 'spurs_job.c', 'spu_tsp_weak.c',
+            'spu_vm_pagemap.c', 'spurs_policy_blob_weak.c', 'spu_interp.c']
+-with tempfile.TemporaryDirectory(prefix='spu-interp-handoff-') as tmp:
++
++
++def run(tmp, flags):
+     binary = Path(tmp) / 'test'
+-    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
++    print("handoff:", *flags)
++    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', *flags, '-UNDEBUG',
+                     '-I'+str(root/'include'), '-I'+str(spu),
+                     '-I'+str(root/'runtime/platform'),
+                     str(spu/'tests/test_spu_interpreter_handoff.c'),
+@@ -23,13 +26,15 @@ with tempfile.TemporaryDirectory(prefix='spu-interp-handoff-') as tmp:
+                     str(root/'runtime/platform/win32_compat.c'), '-pthread', '-lm',
+                     '-o', str(binary)], check=True)
+     failed = []
+-    for mode in ['top', 'top-zero', 'nested-return', 'nested-return-unlifted', 'nested-calls', 'stop-zero',
++    for mode in ['registry', 'registry-direct', 'resident-dma', 'top', 'top-zero', 'nested-return', 'nested-return-unlifted', 'nested-calls', 'stop-zero',
+                  'nested-stop', 'stop-code', 'halt', 'smc', 'pure-interpreter', 'stepcap', 'negative-stepcap']:
+         env = {k: v for k, v in os.environ.items()
+                if not k.startswith(('SPU_', 'SPURS_', 'YDKJ_', 'LBP_', 'GH3_'))}
+         if mode in ('stepcap', 'negative-stepcap'):
+             env.update(YDKJ_SPU_TRACE='1', SPU_STEPCAP='2')
+-        result = subprocess.run([str(binary), mode], capture_output=True,
++        if mode.startswith('registry'):
++            env['PS3_SPU_DIRECT_LOOKUP'] = '1' if mode == 'registry-direct' else '0'
++        result = subprocess.run([str(binary), mode.split('-direct')[0]], capture_output=True,
+                                 text=True, timeout=5, cwd=tmp, env=env)
+         print(result.stdout.strip())
+         if result.returncode:
+@@ -37,3 +42,8 @@ with tempfile.TemporaryDirectory(prefix='spu-interp-handoff-') as tmp:
+             failed.append(mode)
+     if failed:
+         raise SystemExit('FAILED: ' + ', '.join(failed))
++
++
++with tempfile.TemporaryDirectory(prefix='spu-interp-handoff-') as tmp:
++    run(tmp, ['-O1'])
++    run(tmp, ['-O2', '-ffp-contract=off', '-DSPU_DECODE_ON_USE', '-DSPU_INTERP_REJOIN_LIMIT'])
+diff --git a/tools/test_spu_taskset_elf_flags.py b/tools/test_spu_taskset_elf_flags.py
+index 220a95930bad510d81d92102eb2fd24e493884e1..0886238886c2b1f55ea2ac25cab51f9c0f58c4dc 100644
+--- a/tools/test_spu_taskset_elf_flags.py
++++ b/tools/test_spu_taskset_elf_flags.py
+@@ -26,7 +26,8 @@ def function(name):
+ 
+ functions = '\n'.join(function(name) for name in
+                       ['rd_be16', 'rd_be32', 'spu_elf_image_size', 'ts_running',
+-                       'ts_lock', 'ts_unlock', 'spu_taskset_task_exited'])
++                       'ts_lock', 'ts_unlock', 'spu_taskset_task_exited',
++                       'spu_taskset_start_pending'])
+ tables = source[source.index('#define TS_TRACK '):
+                 source.index('static uint8_t* ts_running(')]
+ fixture = (root / 'runtime/spu/tests/test_spu_taskset_elf_flags.c').read_text()
+diff --git a/tools/test_spurs_scheduler.py b/tools/test_spurs_scheduler.py
+index 1f62588b67f1c2740c1bcebd132c296afb566f01..06e6084c58df0f10fb6da8450d9adbc9f16096f3 100644
+--- a/tools/test_spurs_scheduler.py
++++ b/tools/test_spurs_scheduler.py
+@@ -16,5 +16,6 @@ with tempfile.TemporaryDirectory(prefix='spurs-scheduler-') as tmp:
+         '-I'+str(r/'include'),'-I'+str(r/'runtime/spu'),'-I'+str(r/'runtime/platform'),
+         str(r/'tests/test_spurs_scheduler.c'),
+         *[str(r/'runtime/spu'/f'{u}.c') for u in units],
++        str(r/'libs/spurs/spurs_pm.c'),
+         str(r/'runtime/platform/win32_compat.c'),'-pthread','-lm','-o',str(out)],check=True)
+     subprocess.run([str(out)],check=True,timeout=15)
+diff --git a/tools/test_spurs_taskset_size.py b/tools/test_spurs_taskset_size.py
+index d7f11d65a1bfc8f27cf08b1ff9f2a82421c0703e..1fe18cd1d7ec5a99265c8536877c661119414e0a 100644
+--- a/tools/test_spurs_taskset_size.py
++++ b/tools/test_spurs_taskset_size.py
+@@ -23,6 +23,11 @@ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
+ void spu_coh_notify_write(uint32_t ea) {(void)ea;}
+ void ps3_ww_report_inline(uint32_t ea,uint64_t value,int width) {(void)ea;(void)value;(void)width;}
++static uint32_t flag_count;
++static uint32_t flags_destroyed;
++uint32_t sys_event_flag_create_direct(void) { return ++flag_count; }
++int32_t sys_event_flag_destroy_by_id(uint32_t id) { flags_destroyed |= 1u << id; return 0; }
++void spu_taskset_forget(uint32_t ea) { (void)ea; }
+ static _Alignas(128) uint8_t memory[0x10000];
+ #define PTR(type, ea) ((type*)(uintptr_t)(ea))
+ static void expect(int ok, const char* what) {
+@@ -68,6 +73,38 @@ int main(void) {
+     expect(cellSpursCreateTaskset(spurs,ts,0,NULL,0)==0,"plain creation");
+     expect(vm_read32(0x4000+CSTS_SIZE_FIELD)==0x1900,"plain creation uses full default guest size");
+     clean(0x1900);
++    expect(_cellSpursTasksetAttribute2Initialize(0x2000,0)==0,"v2 attribute init");
++    expect(vm_read64(0x2010)==0x0101010101010101ull && vm_read32(0x2018)==8,
++           "v2 default priorities and maximum contention");
++    vm_write64(0x2008,0x1122334455667788ull);
++    vm_write32(0x201C,1);
++    memset(memory+0x3FFF,0xA5,0x2902);
++    expect(cellSpursCreateTaskset2(spurs,ts,0x2000)==0,"v2 creation");
++    expect(vm_read32(0x4000+CSTS_SIZE_FIELD)==CSTS2_STRUCT_END,"v2 size");
++    expect(vm_read64(0x4000+CSTS_ARGS)==0x1122334455667788ull &&
++           vm_read8(0x4000+CSTS_ENABLE_CLEAR_LS)==1,"v2 argument and clear-LS flag");
++    expect(vm_read32(0x4000+CSTS_EVENT_FLAG_ID1)==1 &&
++           vm_read32(0x4000+CSTS_EVENT_FLAG_ID2)==2,"v2 publishes two real event handles");
++    clean(CSTS2_STRUCT_END);
++    expect(spurs_taskset2_take_slot(0x4000,128)==0,"v2 reserves a task slot");
++    expect((uint32_t)cellSpursDestroyTaskset2(0x4000)==0x8041090Au &&
++           flags_destroyed==0,"busy taskset retains its flags");
++    expect((uint32_t)cellSpursTryJoinTask2(0x4000,0,0x3000)==0x8041090Au,
++           "joining a running task returns busy");
++    uint32_t exit_record=0x4000+CSTS2_EXIT_CODES;
++    vm_write32(exit_record+CSTS2_EXIT_CODE,0x87654321u);
++    vm_write8(exit_record+CSTS2_EXIT_STATE,CSTS2_EXITED);
++    spurs_taskset_bitset_update(0x4000+CSTS_ENABLED,0,0);
++    expect(spurs_taskset_take_slot(0x4000,128)==1,"unjoined slot cannot be reused");
++    expect(cellSpursJoinTask2(0x4000,0,0x3000)==0 && vm_read32(0x3000)==0x87654321u,
++           "join delivers the recorded exit code in guest byte order");
++    expect(spurs_taskset_take_slot(0x4000,128)==0,"joined slot can be reused");
++    spurs_taskset_bitset_update(0x4000+CSTS_ENABLED,0,0);
++    spurs_taskset_bitset_update(0x4000+CSTS_ENABLED,1,0);
++    expect(cellSpursDestroyTaskset2(0x4000)==0 && flags_destroyed==6,
++           "idle taskset releases both event flags");
++    expect(spurs_taskset2_take_slot(0x4000,128)==UINT32_MAX,
++           "destroyed taskset rejects new tasks");
+     puts("PASS: real taskset requested-size retention and initialization");
+ }
+ '''
