@@ -208,6 +208,50 @@ clearing the cache override. Botzone verified deployment only; the objective
 differed. Its interpreter still accounted for 231.75 aggregate CPU ms per
 interval. Next, identify the hot interpreted images before lifting more jobs.
 
+## Native scene jobs after SPU drain optimization
+
+On `909467f`, `interp-bot-inventory` (100 Botzone intervals,
+`SPU_INTERP_STATS=1`) identified KdTree and WWS 01191700. All 1,402 and
+319 sampled instruction blocks respectively matched the local ELF. These
+are sampled hot pages, not CPU shares. The leaf differential fixture passed
+22,176 comparisons across 693 entries, not a whole-scene equivalence test.
+
+Warm isolated campaign with `--prime build/bot-nav/spirv --tmp-hdd1 --cpu`,
+no interpreter stats. `kd-` changed only `PS3_K3_KDTREE` (A=0, B=1);
+`wws16-` changed only `PS3_K3_GFX_LIFTS` (A=263, B=279). Both used
+a1/b1/b2/a2 at 100 intervals each; KdTree also ran b3/a3/a4/b4 at 150
+each. Pool raw intervals per variant, including outliers:
+
+```sh
+python3 profiling/campaign_table.py --pool build/captures/kd-a[1-4]
+python3 profiling/campaign_table.py --pool build/captures/kd-b[1-4]
+```
+
+Use matched routes and window lengths across variants. The table reports
+per-run stage timings; pooling also reads `frame.ftrace` or its `.zst`
+archive (requires `zstd`). No trace or CPU sample losses or campaign
+FIFO parks ≥90 ms. Transfer byte counts unavailable.
+
+| Variant | N | Flips/s | Mean / p95 / p99 / max ms | 1% low |
+| --- | ---: | ---: | ---: | ---: |
+| kd-a | 500 | 7.595 | 131.66 / 158.66 / 169.71 / 176.83 | 5.81 |
+| kd-b | 500 | 7.712 | 129.66 / 154.42 / 170.33 / 199.29 | 5.57 |
+| wws16-a | 200 | 7.540 | 132.63 / 157.22 / 166.14 / 173.09 | 5.85 |
+| wws16-b | 200 | 7.549 | 132.47 / 158.85 / 164.18 / 169.84 | 5.91 |
+
+KdTree improved all four means, with 1,756/1,756 native bodies timed.
+The worst interval (`kd-b4` #59) coincided with 13 major faults including
+RADV mappings and no recorded link wait. `kd-b1` also lost tail performance
+without major faults. In Botzone `kd-bot-b1` then `kd-bot-a1` ran 800 jobs
+each over 100 intervals. Interpreter CPU fell from 233.24 to 161.74 ms per
+interval, plus 24.45 ms native body CPU. Means of 148.42 vs 136.06 ms
+include two reference parks (520 and 365 ms); no sustained gain inferred.
+
+WWS 01191700 reduced aggregate interpreter CPU from 130.58 to 110.33 ms
+with roughly one job per interval, but p95 rose in both pairs. Keep both
+jobs opt-in. Investigate `Gfx.Post.Unlock` waits in the slow campaign
+intervals, separately from driver residency.
+
 ## Selected measurements
 
 ### SPU interpreter handoff, warm caches

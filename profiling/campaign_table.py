@@ -1,7 +1,9 @@
 """Render comparable headless capture summaries as a compact Markdown table."""
+import argparse
+from math import ceil
 from pathlib import Path
 import re
-import sys
+import subprocess
 
 
 def extract(text, pattern):
@@ -36,8 +38,51 @@ def row(root):
             "/".join(parks.groups()) if parks else "-", f"{drops}/{lost}"]
 
 
+def intervals(root):
+    """Match fifo_profile's window, never forming an interval across runs."""
+    frames = int(extract((root/"profile.txt").read_text(), r"^(\d+) frames:")[0])
+    marker = float((root/"events.tsv").read_text().split()[0]) * 1e6
+
+    def read_flips(trace):
+        if not trace.readline().rstrip().endswith(b" dropped=0"):
+            raise ValueError(f"{root}: incomplete trace")
+        return sorted({float(line.split()[4]) for line in trace if line.startswith(b"8 ")})
+
+    path = root/"frame.ftrace"
+    if path.exists():
+        with path.open("rb") as trace:
+            flips = read_flips(trace)
+    else:
+        with subprocess.Popen(["zstd", "-dc", "--", str(path)+".zst"], stdout=subprocess.PIPE) as proc:
+            flips = read_flips(proc.stdout)
+        if proc.returncode:
+            raise ValueError(f"{root}: failed to decompress trace")
+    window = [t for t in flips if t >= marker][:frames+1]
+    if not frames or len(window) != frames+1:
+        raise ValueError(f"{root}: expected {frames+1} flips, got {len(window)}")
+    return [(b-a)/1000 for a, b in zip(window, window[1:])]
+
+
+def pooled(roots):
+    if len({root.resolve() for root in roots}) != len(roots):
+        raise ValueError("duplicate capture")
+    times = sorted(dt for root in roots for dt in intervals(root))
+    n = len(times)
+    tail = times[-ceil(n/100):]
+    mean = sum(times)/n
+    print(f"{n} intervals: {1000/mean:.3f} flips/s; mean {mean:.2f} ms, "
+          f"p95 {times[ceil(n*.95)-1]:.2f} ms, p99 {times[ceil(n*.99)-1]:.2f} ms, "
+          f"max {times[-1]:.2f} ms; 1% low {1000*len(tail)/sum(tail):.2f} flips/s")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("captures", type=Path, nargs="+")
+    parser.add_argument("--pool", action="store_true", help="combine raw intervals for one variant")
+    args = parser.parse_args()
     columns = ["Capture", "N", "Flips/s", "Mean/p95/p99", "1% low", "FIFO/CPU/link",
                "GPU/busy", "Draws", "Submit/fence/NV0039", "Finish/presents", "≥90/250/1000", "Lost trace/CPU"]
-    for cells in [columns, ["---"] + ["---:"] * (len(columns)-1), *(row(Path(p)) for p in sys.argv[1:])]:
+    for cells in [columns, ["---"] + ["---:"] * (len(columns)-1), *(row(p) for p in args.captures)]:
         print("| " + " | ".join(cells) + " |")
+    if args.pool:
+        pooled(args.captures)
