@@ -23,7 +23,7 @@ set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_channels.c"
              "$<$<CONFIG:>:-O2>")
 # The SPU drain checks every lifted trampoline hop (also when lockstep
 # and tracing are disabled). Keep these flags local to this port.
-option(K3_OPT_SPU_DRAIN "Optimize native SPU trampoline and lockstep checks" OFF)
+option(K3_OPT_SPU_DRAIN "Optimize native SPU trampoline and lockstep checks" ON)
 if(K3_OPT_SPU_DRAIN)
     set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_drain.c"
                         "${PS3RECOMP_DIR}/runtime/spu/spu_lockstep.c"

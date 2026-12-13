@@ -169,6 +169,45 @@ link wait and 10.53 ms GPU command time. No matched spawn control; this
 does not establish a Botzone gain. Investigate the 42.11 ms of unattributed
 link waiting before tuning the interpreter further.
 
+## Botzone link attribution and SPU dispatch
+
+On `86187c0`, `bot-pub-watch` added `PPU_WWATCH=11800000`,
+`PPU_WWATCH_LEN=0x300000`, `PPU_WWATCH_MAX=2` and
+`PS3_FTRACE_MEMORY=11800000:11b00000` to the warm 100-interval Botzone
+route with CPU sampling. Run `python3 profiling/fifo_parks.py 100
+build/captures/bot-pub-watch` to correlate non-SPU-tagged waits with
+unique continuation store attempts at the same address from LR `5DE04`.
+95/99 matched, accounting for 14.350 of 15.407 ms/interval. The other
+four addresses were outside the watch range. The median attempt-to-resume
+delay was 1.969 ms (1.797 ms/interval summed). A store attempt does not
+prove commit. This observation does not retroactively assign the untraced
+42.11 ms in `vec-rb-bot`. Leave FIFO scheduling and barriers unchanged.
+The diagnostic run recorded 6.987 flips/s, 143.12/157.10/160.86 ms mean/p95/p99
+and a 5.81 flips/s low. Do not compare its timing with uninstrumented runs.
+
+The same profile attributed 18.12 aggregate CPU ms/interval to
+`spu_task_launch_check`. Retest `K3_OPT_SPU_DRAIN` in isolation: compile
+`spu_drain.c` and `spu_lockstep.c` at `-O2` (B) versus the empty-build-type
+reference (A). No extra Vulkan batching or memory watch. Same no-video
+campaign, warm shader seed, copied HDD0, tmpfs HDD1, `--cpu -n 100`.
+
+| Capture | Launch check CPU ms | Mean / p95 / p99 ms | Flips/s / 1% low | FIFO CPU / link ms | GPU commands ms | Draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| drain-a1 | 18.45 | 135.18 / 159.55 / 176.29 | 7.398 / 5.44 | 68.91 / 35.69 | 20.09 | 1521.1 |
+| drain-b1 | 11.31 | 132.84 / 154.20 / 163.81 | 7.528 / 6.05 | 69.26 / 32.48 | 19.92 | 1520.7 |
+| drain-b2 | 11.08 | 133.21 / 157.94 / 162.65 | 7.507 / 5.95 | 68.38 / 34.50 | 20.06 | 1521.2 |
+| drain-a2 | 18.13 | 136.44 / 162.94 / 175.76 | 7.329 / 5.67 | 69.01 / 36.80 | 20.10 | 1519.5 |
+| drain-default | 11.02 | 132.18 / 156.97 / 162.57 | 7.565 / 5.76 | 68.34 / 33.46 | 20.06 | 1519.3 |
+| drain-bot | 10.80 | 142.37 / 164.30 / 174.95 | 7.024 / 5.52 | 58.59 / 64.49 | 13.03 | 1864.8 |
+
+Enable by default: both campaign pairs improved mean and tail latency.
+CPU estimates sum across workers. No lost samples, major faults or FIFO
+parks ≥90 ms in these six captures. CTest passed 3/3 and the SDK handoff
+fixture passed 32 cases at `-O2`. The last two runs used the default after
+clearing the cache override. Botzone verified deployment only; the objective
+differed. Its interpreter still accounted for 231.75 aggregate CPU ms per
+interval. Next, identify the hot interpreted images before lifting more jobs.
+
 ## Selected measurements
 
 ### SPU interpreter handoff, warm caches

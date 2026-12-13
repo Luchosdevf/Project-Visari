@@ -23,17 +23,18 @@ def ppu_links(stores, requests, start, stop):
                 tails.append(requests[i] - t)
     if intervals:
         duration, address = max(intervals)
-        print(f"PPU 5C814 → 5DE04: {len(intervals)} enlaces; "
-              f"mediana {median(dt for dt, _ in intervals)/1000:.3f} ms, "
-              f"máximo {duration/1000:.3f} ms en {address:08x} (vida, no espera FIFO)")
+        print(f"PPU 5C814 → 5DE04: {len(intervals)} links; "
+              f"median {median(dt for dt, _ in intervals)/1000:.3f} ms, "
+              f"max {duration/1000:.3f} ms at {address:08x} (lifetime, not FIFO wait)")
     if tails:
-        print(f"5DE04 → solicitud de flip: {median(tails):.2f} µs de mediana ({len(tails)})")
+        print(f"5DE04 → flip request: {median(tails):.2f} µs median ({len(tails)})")
 
 
 def report(path, count):
     marker = float((path / "events.tsv").read_text().split()[0]) * 1e6
     flips, requests, parks = [], [], []
     pubs = defaultdict(list)
+    attempts = defaultdict(list)
     stores = []
     trace = path / "frame.ftrace"
     with trace.open() as source:
@@ -46,8 +47,11 @@ def report(path, count):
             k, who, a, b, t, end = line.split()
             if k == "39":
                 lr, ea = int(who), int(a, 16)
-                if lr in (0x5c814, 0x5de04) and 0x800 <= ea % 65536 < 0xb00:
-                    stores.append((float(t), lr, ea, int(b, 16)))
+                if lr in (0x5c814, 0x5de04):
+                    word = int(b, 16)
+                    stores.append((float(t), lr, ea, word))
+                    if lr == 0x5de04 and word >> 29 == 1 and word != (0x20000000 | (ea - 0x11600000)):
+                        attempts[ea].append(float(t))
                 continue
             t, end = float(t), float(end)
             if k == "8" and t >= marker:
@@ -64,6 +68,9 @@ def report(path, count):
     ppu_links(stores, requests, start, stop)
     for writes in pubs.values():
         writes.sort()
+    for times in attempts.values():
+        times.sort()
+    resume = []
     unmatched = []
     totals = defaultdict(float)
     for t, end, ea in sorted(parks):
@@ -74,10 +81,22 @@ def report(path, count):
         if i < len(writes) and writes[i][0] <= end:
             label = writes[i][2]
         else:
-            label = "sin firma"
+            label = "unknown"
+            times = attempts.get(ea, [])
+            j = bisect_left(times, max(start, t))
+            # A watched store is an attempt, not proof of commit. Require
+            # a unique matching continuation in the measured park window.
+            if j < len(times) and times[j] <= min(end, stop) and (
+                    j + 1 == len(times) or times[j + 1] > min(end, stop)):
+                label = "PPU 5DE04 attempt"
+                if end <= stop:
+                    resume.append(end - times[j])
             unmatched.append((t, end, ea))
         totals[label] += (min(stop, end) - max(start, t)) / 1000 / count
-    print(path, "ms/cuadro:", {k: round(v, 3) for k, v in totals.items()})
+    print(path, "ms/frame:", {k: round(v, 3) for k, v in totals.items()})
+    if resume:
+        print(f"5DE04 attempt → resume: {len(resume)}/{len(unmatched)} non-SPU-tagged parks, "
+              f"{median(resume):.1f} µs median, {sum(resume)/1000/count:.3f} ms/frame")
     if not unmatched:
         return
     addresses = sorted({ea for _, _, ea in unmatched})
@@ -89,7 +108,7 @@ def report(path, count):
             k, who, a, b, t, end = line.split()
             a, b = int(a, 16), int(b, 16)
             if k in ("39", "40"):
-                k = f"{k}:intento={b:08x}"
+                k = f"{k}:attempt={b:08x}"
                 b = 4
             for i in range(bisect_left(addresses, a-3), bisect_left(addresses, a+b)):
                 hits[addresses[i]].append((float(t), float(end), k, int(who)))
@@ -97,10 +116,10 @@ def report(path, count):
         req = requests[bisect_left(requests, t):bisect_left(requests, end)]
         overlaps = [(k, f"{who:08x}", round((end-y)/1000, 3))
                     for x, y, k, who in sorted(hits[ea]) if x <= end and y >= t]
-        print(f"EA {ea:08x} espera {(end-t)/1000:.3f} ms;",
-              "ms hasta reanudación desde solicitud de flip:",
+        print(f"EA {ea:08x} wait {(end-t)/1000:.3f} ms;",
+              "flip request to resume (ms):",
               [round((end-r)/1000, 3) for r in req],
-              "escrituras solapadas (tipo, origen, ms):", overlaps[-4:])
+              "overlapping writes (type, source, ms):", overlaps[-4:])
 
 
 if __name__ == "__main__":

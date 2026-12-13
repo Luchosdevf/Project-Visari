@@ -76,8 +76,11 @@ incompatible machine. No minimum CPU or RAM specification has been validated.
 
 Keep `CMAKE_BUILD_TYPE` empty to reproduce the per-file optimization settings.
 `K3_SPU_DECODE_ON_USE` and `K3_SPU_REJOIN_LIMIT` default to `ON`; each has an
-`OFF` reference. `K3_OPT_PPU_VM`, `K3_OPT_PPU_VMX` and `K3_OPT_SPU_DRAIN` are
-independent build experiments. Lower `--parallel` and `--jobs` if memory is tight.
+`OFF` reference. `K3_OPT_SPU_DRAIN` defaults to `ON` for fresh configurations;
+use `cmake -S . -B build -U K3_OPT_SPU_DRAIN` to drop a cached override, or
+`-DK3_OPT_SPU_DRAIN=OFF` for the unoptimized trampoline reference.
+`K3_OPT_PPU_VM` and `K3_OPT_PPU_VMX` remain independent experiments.
+Lower `--parallel` and `--jobs` if memory is tight.
 
 ## Running and troubleshooting
 

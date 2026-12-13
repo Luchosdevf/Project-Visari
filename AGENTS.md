@@ -54,8 +54,8 @@ in English and describe the project as an **Early Proof of Concept**. Use
    Test scalar tails, alignment, exceptional values, real fixtures and the
    affected scenes. Compare pixels and guest-visible memory where relevant.
 8. **Keep inconclusive work opt-in.** Document the switch, default, reference
-   command, measured result and open question. `K3_OPT_SPU_DRAIN`,
-   `K3_OPT_PPU_VM` and `K3_OPT_PPU_VMX` are off by default. FXAA and
+   command, measured result and open question. `K3_OPT_PPU_VM` and
+   `K3_OPT_PPU_VMX` are off by default. FXAA and
    `PS3_K3_SCENE_COMPUTE=1` are experiments, not fidelity baselines.
 9. **Revert regressions.** Undo only the offending change if it loses
    performance, corrupts pixels, introduces errors or reduces stability.
