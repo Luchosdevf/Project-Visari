@@ -9,9 +9,9 @@ interprets remaining SPU work and translates RSX commands to Vulkan.
 
 The port has reached the main menu, the opening campaign and offline **Botzone**
 on Corinth Highway (Warzone, eight Recruit bots). These are tested paths, not
-full game coverage. One minute of interactive Botzone averaged **10.49
-presentation FPS**. The earlier interactive campaign reference is roughly
-**5.5 FPS**. Expect long pauses, rendering errors and possible crashes.
+full game coverage. Interactive samples averaged **11.54 presentation FPS
+in campaign** and **10.49 in Botzone** over roughly one minute each.
+Expect long pauses, rendering errors and possible crashes.
 This is a research build, not a stable or playable release.
 
 The repository contains the port, SDK changes, generation tools and tests. You
@@ -129,14 +129,17 @@ This is the development machine, **not a minimum specification**.
 
 ## Performance and limitations
 
-In [one interactive Botzone sample](docs/performance.md#interactive-botzone),
-the Vulkan HUD recorded **10.49 FPS** over 60.06 seconds at 1280×720.
-Presentation intervals averaged 95.34 ms (p95 207.43 ms, p99 370.29 ms).
-Sixteen exceeded 250 ms. The HUD can count repeated presentations of the
-same game frame. The previously reported 15 FPS was a peak in another session.
+The [interactive samples](docs/performance.md#interactive-campaign-and-botzone)
+use the Vulkan HUD at 1280×720 and 100% DoF. The HUD can count repeated
+presentations of the same game frame. These are single samples, not a
+speedup over the earlier approximate 5.5 FPS campaign report.
 
-The following
-warm-cache headless captures count **decoded RSX flips**, not displayed FPS.
+| Route | Duration | Presentation FPS | Mean / p95 / p99 (ms) | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| Campaign | 61.00 s | 11.54 | 86.65 / 168.61 / 220.44 | 1.90 s |
+| Botzone | 60.06 s | 10.49 | 95.34 / 207.43 / 370.29 | 0.93 s |
+
+The following warm-cache headless captures count **decoded RSX flips**, not displayed FPS.
 Each covers 100 intervals with AVX2 Z16 packing and XXH3 enabled.
 
 | Route | RSX flips/s | Mean / p95 / p99 (ms) | FIFO thread CPU (ms/interval) | GPU command buffers (ms/interval) |
