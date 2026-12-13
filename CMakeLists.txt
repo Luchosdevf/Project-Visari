@@ -75,6 +75,13 @@ if(K3_OPT_PPU_VMX)
 endif()
 
 enable_testing()
+add_executable(test_readback tests/test_readback.c)
+target_include_directories(test_readback PRIVATE "${PS3RECOMP_DIR}/include"
+    "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/runtime/spu")
+target_compile_options(test_readback PRIVATE -O2 -ffp-contract=off -ffunction-sections -fdata-sections -UNDEBUG)
+target_link_options(test_readback PRIVATE -Wl,--gc-sections)
+add_test(NAME readback COMMAND test_readback)
+set_tests_properties(readback PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME text_pages COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_text_pages.py")
 if(K3_ZEN3_POST AND K3_ZEN3_GEOMETRY)
     add_test(NAME post_loops COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_blurs.py")
