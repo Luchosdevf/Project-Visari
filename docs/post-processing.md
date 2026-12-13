@@ -31,6 +31,44 @@ entire multiplayer scene uses constant depth. `python3 tests/test_dof.py
 <fixture-dir>/5248-*.ls` compares the lifted and SIMD gather at all three
 settings and checks the zero-radius result against the source pixels.
 
+## Unlock tail latency after SPU drain optimization
+
+`c86d8df`, 5600G, warm no-video campaign, isolated HDD0, tmpfs capture and
+HDD1, `--prime build/bot-nav/spirv --tmp-hdd1 --cpu -n 100`. Each row pools
+two runs with `campaign_table.py --pool`; Unlock is attributed FIFO wait
+per interval, not job duration. A/B order a1,b1,b2,a2 except `ebpost`
+(b1,a1,a2,b2). No lost trace or CPU samples, major faults or FIFO parks
+≥90 ms. Transfer byte counts unavailable.
+
+| Capture prefix | Unlock ms | Mean/p95/p99/max ms | Flips/s / 1% low | FIFO CPU ms | GPU ms | Draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| unlock-a | 25.61 | 132.05/156.37/165.93/175.36 | 7.573 / 5.86 | 68.20 | 20.01 | 1523.3 |
+| unlock-b | 23.91 | 131.73/156.50/164.24/168.92 | 7.592 / 5.97 | 69.29 | 20.01 | 1520.6 |
+| jmpost-a | 26.13 | 132.60/159.05/165.20/167.48 | 7.541 / 6.00 | 68.60 | 20.00 | 1521.3 |
+| jmpost-b | 24.81 | 135.32/161.36/170.60/173.13 | 7.390 / 5.81 | 71.26 | 20.03 | 1519.6 |
+| ebpost-a | 25.44 | 132.57/158.32/173.53/184.24 | 7.543 / 5.59 | 68.72 | 19.95 | 1520.7 |
+| ebpost-b | 25.51 | 133.45/157.52/164.61/169.27 | 7.494 / 5.94 | 70.04 | 19.99 | 1520.6 |
+
+`unlock` varied `PS3_K3_POST_WAKE=0/1` alone. Median PUT completion to
+resume fell from 2.056/2.080 to 0.019/0.018 ms. Both individual p99s rose
+despite the improved pooled p99. Keep optional given the small throughput
+change and added FIFO CPU. No change to the PUT or barrier.
+
+`jmpost` compared SSE4.1 with `-march=znver3` for the six post WWS jobs
+listed in `tests/test_gfx_lifts.py`; `ebpost` targeted only 0117EB00.
+The latter reduced that job's CPU from 10.50/10.41 to 7.49/7.71 ms per
+interval (1,200 jobs/run). Both experiments slowed the whole frame.
+Reverted both; `ebpost-default` restored the original build (100 intervals,
+135.31/161.02/169.65 ms, 7.391 flips/s, 5.55 low, Unlock 26.89 ms).
+CTest 3/3; 22,752 leaf comparisons across 711 entries, not full scene parity.
+
+`python3 profiling/post_dependency.py 100 build/captures/unlock-a1`
+now ranks complete matched waits and reports stages for the longest 10%.
+In a1/a2, 48.272/44.531 ms of 50.113/46.820 ms elapsed before selection.
+Upsample accounted for 8.237/8.595 ms and MotionBlur 6.701/6.401 ms by
+last dispatch, including gaps. Profile actual body execution and scheduling
+in those windows before attributing that time to either kernel.
+
 ## What releases Gfx.Post.Unlock?
 
 Run `python3 profiling/post_dependency.py 100 build/captures/warm-integrated-resume`

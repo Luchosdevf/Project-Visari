@@ -140,6 +140,7 @@ def analyze(path, frames):
     for history in worker_returns.values():
         history.sort()
 
+    matched_parks = []
     for parked, resumed, _, _, address in sorted(events[20]):
         if not start <= parked < resumed <= finish:
             continue
@@ -234,12 +235,15 @@ def analyze(path, frames):
         # shows uninstrumented phases and policy gaps between consecutive jobs.
         cursor = parked
         last_signature = None
+        local_phases = Counter()
         for dispatched, signature in post_jobs[lo:hi]:
             if dispatched >= selected:
                 break
-            phases[last_signature] += dispatched - cursor
+            local_phases[last_signature] += dispatched - cursor
             cursor, last_signature = dispatched, signature
-        phases[last_signature] += max(0, selected - cursor)
+        local_phases[last_signature] += max(0, selected - cursor)
+        phases.update(local_phases)
+        matched_parks.append((resumed - parked, max(0, resumed - completed), local_phases))
         lo = bisect_left(intervals, (parked,))
         hi = bisect_left(intervals, (entered,))
         for started, done, _, signature, cpu in intervals[lo:hi]:
@@ -281,6 +285,21 @@ def analyze(path, frames):
     for label, values in totals.items():
         if values:
             print(f"{label}: {median(values)/1000:.3f} ms de mediana, {len(values)} casos")
+    if matched_parks:
+        # Rank complete waits once, then measure every stage on that same subset.
+        matched_parks.sort(key=lambda row: row[0], reverse=True)
+        tail = matched_parks[:(len(matched_parks) + 9) // 10]
+        scale = 1000 * len(tail)
+        slow_phases = Counter()
+        for _, _, spans in tail:
+            slow_phases.update(spans)
+        print(f"Longest 10% of matched Unlock waits (n={len(tail)}), mean ms/link: "
+              f"parked {sum(row[0] for row in tail)/scale:.3f}, "
+              f"before selection {sum(slow_phases.values())/scale:.3f}, "
+              f"after PUT {sum(row[1] for row in tail)/scale:.3f}")
+        print("Slow links by last dispatch (ms/link including gaps, not CPU):",
+              [(name(k) if k is not None else "prior", round(us/scale, 3))
+               for k, us in slow_phases.most_common(5)])
     if concurrency:
         divisor = 1000 * len(totals["RSX aparcado"])
         print("Tiempo por último despacho jm_post antes de selección (ms/enlace, incluye huecos):",
