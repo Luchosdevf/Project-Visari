@@ -118,7 +118,7 @@ def analyze(path, frames):
     gaps = Counter()
     post_times = [time for time, _ in post_jobs]
 
-    def account_gap(begin, end, parked):
+    def account_gap(begin, end, parked, local_gaps):
         # Split uncovered wall time at dispatches, even when there is no
         # instrumented body for the dispatched overlay. Do not charge it CPU.
         if end <= begin:
@@ -126,10 +126,10 @@ def analyze(path, frames):
         index = bisect_right(post_times, begin)
         signature = post_jobs[index-1][1] if index and post_times[index-1] >= parked else None
         while index < len(post_jobs) and post_times[index] < end:
-            gaps[signature] += post_times[index] - begin
+            local_gaps[signature] += post_times[index] - begin
             begin, signature = post_jobs[index]
             index += 1
-        gaps[signature] += end - begin
+        local_gaps[signature] += end - begin
     # Clip also the jobs already active when the walker parks. These spans
     # measure wall occupancy, not CPU time or proof of a dependency.
     longest = max((b - a for a, b, *_ in events[32]), default=0)
@@ -175,13 +175,16 @@ def analyze(path, frames):
             changes.append((max(a, parked), signature, 1))
             changes.append((min(b, selected), signature, -1))
         active = Counter()
+        local_coverage = Counter()
+        local_gaps = Counter()
         previous = parked
         for instant, signature, delta in sorted(changes):
             elapsed = instant - previous
             if not active:
-                account_gap(previous, instant, parked)
+                account_gap(previous, instant, parked, local_gaps)
             concurrency[sum(active.values())] += elapsed
             for effect in active:
+                local_coverage[effect] += elapsed
                 coverage[effect] += elapsed
                 if len(active) == 1:
                     alone[effect] += elapsed
@@ -190,7 +193,8 @@ def analyze(path, frames):
                 del active[signature]
             previous = instant
         concurrency[0] += max(0, selected - previous)
-        account_gap(previous, selected, parked)
+        account_gap(previous, selected, parked, local_gaps)
+        gaps.update(local_gaps)
         entry = entries.get((worker, selected))
         queue = queued.get((entry, command), [])
         i = bisect_right(queue, selected) - 1
@@ -243,7 +247,8 @@ def analyze(path, frames):
             cursor, last_signature = dispatched, signature
         local_phases[last_signature] += max(0, selected - cursor)
         phases.update(local_phases)
-        matched_parks.append((resumed - parked, max(0, resumed - completed), local_phases))
+        matched_parks.append((resumed - parked, max(0, resumed - completed),
+                              local_phases, local_coverage, local_gaps))
         lo = bisect_left(intervals, (parked,))
         hi = bisect_left(intervals, (entered,))
         for started, done, _, signature, cpu in intervals[lo:hi]:
@@ -291,8 +296,12 @@ def analyze(path, frames):
         tail = matched_parks[:(len(matched_parks) + 9) // 10]
         scale = 1000 * len(tail)
         slow_phases = Counter()
-        for _, _, spans in tail:
+        slow_bodies = Counter()
+        slow_gaps = Counter()
+        for _, _, spans, bodies, gap_spans in tail:
             slow_phases.update(spans)
+            slow_bodies.update(bodies)
+            slow_gaps.update(gap_spans)
         print(f"Longest 10% of matched Unlock waits (n={len(tail)}), mean ms/link: "
               f"parked {sum(row[0] for row in tail)/scale:.3f}, "
               f"before selection {sum(slow_phases.values())/scale:.3f}, "
@@ -300,6 +309,12 @@ def analyze(path, frames):
         print("Slow links by last dispatch (ms/link including gaps, not CPU):",
               [(name(k) if k is not None else "prior", round(us/scale, 3))
                for k, us in slow_phases.most_common(5)])
+        print(f"Slow links without a traced post body: {sum(slow_gaps.values())/scale:.3f} ms/link",
+              "by last dispatch (not CPU):",
+              [(name(k) if k is not None else "prior", round(us/scale, 3))
+               for k, us in slow_gaps.most_common(6)])
+        print("Slow links by active post body (union ms/link per effect; effects can overlap):",
+              [(name(k), round(us/scale, 3)) for k, us in slow_bodies.most_common(6)])
     if concurrency:
         divisor = 1000 * len(totals["RSX aparcado"])
         print("Tiempo por último despacho jm_post antes de selección (ms/enlace, incluye huecos):",

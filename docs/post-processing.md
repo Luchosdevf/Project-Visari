@@ -69,6 +69,36 @@ Upsample accounted for 8.237/8.595 ms and MotionBlur 6.701/6.401 ms by
 last dispatch, including gaps. Profile actual body execution and scheduling
 in those windows before attributing that time to either kernel.
 
+### Motion Blur and Upsample in the slowest waits
+
+On `552bb23`, `post_dependency.py` now measures the union of traced body
+spans per effect before selection in the same slowest 10% of matched links.
+Effects can overlap. In `unlock-a1/a2` Motion Blur covered 5.803/5.846 ms
+and Upsample 5.498/5.519 ms per slow link. No instrumented post body covered
+16.155/15.150 ms. This includes uninstrumented work, not necessarily idle
+workers. Next trace `01181E80` and `01188280`: together they were the last
+dispatch during 4.240/4.317 ms of those gaps.
+
+Same isolated warm route and flags as above, 100 intervals each in
+a1/b1/b2/a2 order per experiment. Pooled raw intervals; CPU is aggregate
+body time per interval for the effect under test. No lost samples, major
+faults or ≥90 ms FIFO parks. Transfer byte counts unavailable.
+
+| Prefix | CPU / Unlock ms | Mean/p95/p99/max ms | Flips/s / 1% low | FIFO CPU / GPU ms | Draws | Submit/fence/NV0039 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| motion-conv-a | 18.79 / 24.71 | 132.76/156.94/170.79/178.56 | 7.532 / 5.64 | 68.32 / 19.91 | 1521.6 | 7.33/27.16/1.32 |
+| motion-conv-b | 17.62 / 24.83 | 133.78/160.90/175.92/187.44 | 7.475 / 5.41 | 69.75 / 19.97 | 1522.0 | 7.44/27.33/1.35 |
+| upfix-a | 11.97 / 25.30 | 134.75/161.12/169.32/170.25 | 7.421 / 5.88 | 70.63 / 19.94 | 1521.5 | 7.57/27.83/1.38 |
+| upfix-b | 10.89 / 24.39 | 133.40/157.84/170.72/180.65 | 7.496 / 5.62 | 69.36 / 19.85 | 1523.0 | 7.50/27.34/1.29 |
+
+`motion-conv` isolated the existing AVX2 conversion path in Motion Blur
+5258/5700 only (6,400 jobs/run). Both means worsened. Removed temporary
+selector and rebuilt; CTest passed 3/3 before and after. `test_blurs.py
+motion_blur` passed 7M FP lane and 1,536 GPR/LS comparisons.
+`upfix-a1` ran restored defaults. `upfix-b` set `PS3_K3_UPSAMPLE_FIXED=1`
+only (17,900 jobs/run). All 16 captured states matched in replay, but the
+pooled 1% low worsened and b1 peaked at 180.65 ms. Keep opt-in.
+
 ## What releases Gfx.Post.Unlock?
 
 Run `python3 profiling/post_dependency.py 100 build/captures/warm-integrated-resume`
