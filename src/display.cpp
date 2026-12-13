@@ -137,6 +137,10 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
         return !v || std::strcmp(v, "0") != 0;
     }();
     static Clock::time_point start{}, previous{}, drawn{};
+    static const bool trace = [] {
+        const char* v = std::getenv("PS3_K3_HUD_TRACE");
+        return v && !std::strcmp(v, "1");
+    }();
     static std::clock_t cpu_start;
     static unsigned frames;
     static std::array<double, 52> history{};
@@ -170,6 +174,10 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
         ++frames;
         std::move(history.begin()+1, history.end(), history.begin());
         history.back() = std::chrono::duration<double, std::milli>(now-previous).count();
+        if (trace)
+            std::fprintf(stderr, "[hud] t=%.6f ms=%.4f dof=%u\n",
+                         std::chrono::duration<double>(now.time_since_epoch()).count(),
+                         history.back(), 100u >> visari_dof_shift());
     }
     previous = now;
     if (last_format == rgba && now-drawn < std::chrono::milliseconds(250)) return pixels;

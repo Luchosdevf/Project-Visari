@@ -9,7 +9,8 @@ interprets remaining SPU work and translates RSX commands to Vulkan.
 
 The port has reached the main menu, the opening campaign and offline **Botzone**
 on Corinth Highway (Warzone, eight Recruit bots). These are tested paths, not
-full game coverage. The reported interactive campaign reference is roughly
+full game coverage. One minute of interactive Botzone averaged **10.49
+presentation FPS**. The earlier interactive campaign reference is roughly
 **5.5 FPS**. Expect long pauses, rendering errors and possible crashes.
 This is a research build, not a stable or playable release.
 
@@ -128,8 +129,13 @@ This is the development machine, **not a minimum specification**.
 
 ## Performance and limitations
 
-An interactive Botzone session reached a reported **peak of 15 FPS** on
-the presentation overlay. This is not a sustained rate. The following
+In [one interactive Botzone sample](docs/performance.md#interactive-botzone),
+the Vulkan HUD recorded **10.49 FPS** over 60.06 seconds at 1280×720.
+Presentation intervals averaged 95.34 ms (p95 207.43 ms, p99 370.29 ms).
+Sixteen exceeded 250 ms. The HUD can count repeated presentations of the
+same game frame. The previously reported 15 FPS was a peak in another session.
+
+The following
 warm-cache headless captures count **decoded RSX flips**, not displayed FPS.
 Each covers 100 intervals with AVX2 Z16 packing and XXH3 enabled.
 

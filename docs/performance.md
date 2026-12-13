@@ -1,10 +1,31 @@
 # Campaign and Botzone measurement notes
 
 The reported interactive campaign reference is approximately **5.5 FPS**.
-The tables below instead count **decoded RSX flips** in instrumented,
+The headless tables instead count **decoded RSX flips** in instrumented,
 headless Vulkan runs on the [test machine](../README.md#test-environment).
 They do not measure X11 presentation latency, monitor refreshes or player input.
 Numbers are individual observations; differences between runs are not error bars.
+
+## Interactive Botzone
+
+`bot-live`, base `301824c` with optional HUD interval logging, manual input
+after deployment, no-video disc view, 1280×720 Vulkan window, 100% DoF,
+guarded fibers. This is a baseline, not an optimization comparison.
+
+| Intervals | Duration | Presentation FPS | Mean / p95 / p99 (ms) | 1% low | Longest (ms) | Over 250 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 630 | 60.064 s | 10.49 | 95.34 / 207.43 / 370.29 | 1.66 FPS | 927.11 | 16 |
+
+Run `PS3_K3_HUD_TRACE=1 PS3_K3_GUARD_FIBERS=1 ./scripts/run.sh .local/no-video 2>build/hud.log`.
+Keep the HUD visible. Select consecutive `[hud]` intervals during gameplay
+using monotonic `t` in seconds and `ms` since the previous HUD call. Check
+for gaps and DoF changes. Divide the interval count by the summed duration;
+use nearest-rank percentiles and invert the mean of the slowest seven
+intervals for this sample's 1% low. All stalls are included.
+
+These are host presentation timings, not unique RSX flips or display scanout.
+Logging can add overhead. CPU, GPU and FIFO stage timings were not captured
+in this sample. The campaign reference is from a different session and mode.
 
 ## Reproduce a capture
 
