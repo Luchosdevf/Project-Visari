@@ -1,0 +1,31 @@
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 92ed9f09f4618a453a1f056fa56b2b95ab4201bf..4a7c3993c565fd4e20c78c649604502081537a6d 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -4987,7 +4987,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+                                     .queueCount = 1, .pQueuePriorities = &prio }};
+     u32 queue_count = 1;
+     const char* post = getenv("PS3_K3_UPSAMPLE_VK");
+-    if (post && (!strcmp(post, "1") || !strcmp(post, "verify"))) {
++    const char* loops = getenv("PS3_K3_POST_VK");
++    if ((post && (!strcmp(post, "1") || !strcmp(post, "verify"))) ||
++        (loops && (!strcmp(loops, "1") || !strcmp(loops, "verify")))) {
+         VkQueueFamilyProperties queues[64];
+         u32 count = 64;
+         pvkGetPhysicalDeviceQueueFamilyProperties(s_vk.phys, &count, queues);
+@@ -5005,6 +5007,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     VkPhysicalDeviceFeatures have, want;
+     memset(&want, 0, sizeof want);
+     pvkGetPhysicalDeviceFeatures(s_vk.phys, &have);
++    if (loops && queue_count == 2) want.shaderInt64 = have.shaderInt64;
+     want.textureCompressionBC = have.textureCompressionBC;
+     s_vk.bc_ok = have.textureCompressionBC ? 1 : 0;
+     /* The depth bounds test: a deferred renderer bounds its light pass to
+@@ -5115,6 +5118,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     if (dci.queueCreateInfoCount == 2) {
+         pthread_mutex_lock(&tile_lock);
+         tile.family = qci[1].queueFamilyIndex;
++        tile.int64 = want.shaderInt64;
+         pvkGetDeviceQueue(s_vk.device, tile.family, 0, &tile.queue);
+         VK_LOG("post tile compute queue family %u\n", tile.family);
+         pthread_mutex_unlock(&tile_lock);

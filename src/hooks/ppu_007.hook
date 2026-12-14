@@ -1,9 +1,0 @@
-sha256 a6cf7e2194332be7d514bb9f080a38f4b305a465cbeba3ecff210dc16b81781e
-@@ 5 0
-extern "C" unsigned visari_post_mask();
-@@ 48419 0
-        /* Omit the DoF job at construction, before any WWS dependency exists. */
-        if (ctx->lr == 0x001FE204 && !(visari_post_mask() & 4)) return;
-@@ 48527 0
-        /* Motion blur has a separate builder in the same per-view list. */
-        if (ctx->lr == 0x001FE148 && !(visari_post_mask() & 2)) return;

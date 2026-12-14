@@ -123,22 +123,9 @@ void ShaderProgress::update(size_t done, size_t total)
     cairo_surface_destroy(image);
 }
 
-extern "C" unsigned visari_post_mask()
-{
-    static const unsigned mask = [] {
-        const char* v = std::getenv("PS3_K3_POST_MASK");
-        unsigned bits = v && *v >= '0' && *v <= '7' && !v[1] ? unsigned(*v - '0') : 0u;
-        const char* aa = std::getenv("PS3_K3_AA");
-        if (aa && !std::strcmp(aa,"off")) bits &= ~1u;
-        if (aa && (!std::strcmp(aa,"mlaa") || !std::strcmp(aa,"fxaa"))) bits |= 1u;
-        return bits;
-    }();
-    return mask;
-}
-
 extern "C" unsigned visari_dof_shift()
 {
-    return (visari_post_mask() & 4) ? focus_shift.load(std::memory_order_relaxed) : 8;
+    return focus_shift.load(std::memory_order_relaxed);
 }
 
 // Called only by the Vulkan window presenter. No guest texture or readback
@@ -161,7 +148,6 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
     alignas(16) static unsigned char pixels[w * h * 4];
     static int last_format = -1;
     if (toggle == 2) {
-        if (!(visari_post_mask() & 4)) return nullptr;
         const unsigned old = visari_dof_shift();
         const unsigned shift = old == 0 ? 1 : old == 1 ? 8 : 0;
         focus_shift.store(shift, std::memory_order_relaxed);
@@ -215,7 +201,7 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
     }
     text(c, 248, 52, 10, muted, "F3", true);
     std::snprintf(value, sizeof value, "F4 DoF %u%%", 100u >> visari_dof_shift());
-    text(c, 169, 75, 11, amber, (visari_post_mask() & 4) ? value : "DoF OFF", true);
+    text(c, 169, 75, 11, amber, value, true);
     const auto cpu = std::clock();
     static const long cores = std::max(1L, sysconf(_SC_NPROCESSORS_ONLN));
     if (frames) std::snprintf(value, sizeof value, "CPU  %.0f%%",

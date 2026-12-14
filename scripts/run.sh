@@ -2,17 +2,17 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s [--aa off|mlaa|fxaa] [--fifo custom|legacy] [--controller-db FILE] DISC_ROOT\n' "${0##*/}"
+    printf 'Usage: %s [--aa mlaa|fxaa] [--fifo custom|legacy] [--controller-db FILE] DISC_ROOT\n' "${0##*/}"
     printf '       %s --precompile-shaders\n' "${0##*/}"
-    printf 'Defaults: AA, motion blur and DoF off; custom RSX consumer, SDL2 mappings. FXAA is experimental.\n'
+    printf 'Defaults: original MLAA, custom RSX consumer, SDL2 mappings. FXAA is experimental.\n'
 }
 
-aa=${PS3_K3_AA:-}
+aa=${PS3_K3_AA:-mlaa}
 precompile_shaders=0
 while (( $# )); do
     case $1 in
         --aa)
-            if (( $# < 2 )) || [[ -z $2 ]]; then
+            if (( $# < 2 )); then
                 usage >&2
                 exit 2
             fi
@@ -50,11 +50,11 @@ while (( $# )); do
         *) break ;;
     esac
 done
-if (( $# > 1 )) || [[ -n $aa && $aa != off && $aa != fxaa && $aa != mlaa ]]; then
+if (( $# > 1 )) || [[ $aa != fxaa && $aa != mlaa ]]; then
     usage >&2
     exit 2
 fi
-if [[ -n $aa ]]; then export PS3_K3_AA="$aa"; fi
+export PS3_K3_AA="$aa"
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 runner="$project/build/Killzone3Recomp"

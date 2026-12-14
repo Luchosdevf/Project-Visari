@@ -28,8 +28,8 @@ firmware, keys, translated game code or ready-to-run binary are provided.
 - **Graphics:** a custom RSX FIFO consumer, Vulkan guest shader translation,
   persistent caches, texture pooling, batched draws and compute-based R16 conversion.
   The 1280×720 path publishes big-endian R32F depth data to the SPUs before
-  label release, correcting excessive blur. MLAA, motion blur and depth of
-  field are disabled by default. FXAA is experimental.
+  label release, correcting excessive blur. The original MLAA path is the default;
+  FXAA is experimental.
 - **Audio:** the runtime implements Cell Audio output through SDL2. Audio
   synchronization throughout the game has not been verified.
 - **Input:** SDL2 hot-plug, stable controller ports, analog sticks and triggers,
@@ -90,7 +90,7 @@ python3 tools/disc_view.py "$DISC" .local/no-video
 ```
 
 Use `./scripts/run.sh "$DISC"` to investigate the full disc path. Cinematics
-can block progress. The launcher defaults to X11, Vulkan, no AA and the custom
+can block progress. The launcher defaults to X11, Vulkan, MLAA and the custom
 FIFO. Run `./scripts/run.sh --help` for the legacy FIFO, experimental AA and
 SDL2 controller mapping options. Interactive input is manual.
 
@@ -107,11 +107,7 @@ logical CPUs, and device-wide GPU busy where Linux exposes it. Repeated
 boot presents can count even when the game has not yet produced a new flip.
 Headless captures and `--precompile-shaders` do not open either interface.
 
-Set `PS3_K3_POST_MASK=7` to restore all three effects. The mask adds
-1 for MLAA, 2 for motion blur and 4 for depth of field. An explicit
-`--aa off|mlaa|fxaa` overrides the AA bit.
-
-With depth of field enabled, press **F4** to compare the gather radius at **100%** (original),
+Press **F4** to compare the depth-of-field gather radius at **100%** (original),
 **50%** and **0%** while keeping the camera still. The overlay shows the
 selection. This diagnostic resets at startup and does not disable motion
 blur, AA, scene upsampling or the rest of the post-processing chain.
