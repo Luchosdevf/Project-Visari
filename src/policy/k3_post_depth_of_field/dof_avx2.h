@@ -157,11 +157,7 @@ static inline int dof_finish(spu_context* ctx)
 {
 #if defined(K3_POST_KERNEL) && defined(K3_DOF_KERNEL)
     if ((dof_kernel_mask() & 1) && ctx->gpr[45]._u32[0] == 6) {
-#ifdef K3_POST_SPV
-        if (up_enabled(ctx)) POST_RUN(5390);
-        else
-#endif
-            up_5390(ctx->gpr, ctx->ls);
+        up_5390(ctx->gpr, ctx->ls);
         ctx->pc = 0x5570;
         g_spu_trampoline_fn = k3_post_depth_of_field_spu_func_00005570;
         return 1;

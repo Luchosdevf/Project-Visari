@@ -157,106 +157,10 @@ static inline FILE* up_replay_begin(const char* pc, const spu_context* ctx, unsi
     }
     return f;
 }
-#ifdef K3_POST_SPV
-typedef struct { int write, a, b, bias, stride, width; } post_span;
-#include K3_POST_SPV
-int rsx_vk_post_loop(const uint32_t*, size_t, void*, void*, void*, const uint8_t*, unsigned,
-                     const uint32_t (*)[3], unsigned);
-
-/* Each parallel lane reads the original LS. Reject wrap, read-after-write
- * dependencies, misaligned layouts and overlapping destination streams. */
-static inline int post_independent(const u128* r, const post_span* spans, unsigned count,
-                                   unsigned rows, uint32_t ranges[16][3])
-{
-    for (unsigned i = 0; i < count; ++i) {
-        const post_span s = spans[i];
-        unsigned addr = r[s.a]._u32[0] + s.bias;
-        if (s.b < 128) addr += r[s.b]._u32[0];
-        addr &= SPU_LS_MASK & ~15u;
-        unsigned size = s.width + (rows-1)*s.stride;
-        if (addr + size > SPU_LS_SIZE) return 0;
-        ranges[i][0] = addr;
-        ranges[i][1] = size;
-        ranges[i][2] = s.write;
-        if (!s.write) continue;
-        for (unsigned j = 0; j < i; ++j) {
-            unsigned start = ranges[j][0];
-            if (addr >= start + ranges[j][1] || start >= addr + size) continue;
-            // In-place MLAA reads ahead of its stores, never behind them.
-            if (spans[j].write || spans[j].stride != s.stride || start < addr + s.stride)
-                return 0;
-        }
-    }
-    return 1;
-}
-
-static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
-                           unsigned counter, unsigned step, unsigned parallel, const char* pc,
-                           const post_span* spans, const uint8_t* masks, unsigned* hits,
-                           void (*reference)(u128*, uint8_t*))
-{
-    static SPU_THREAD_LOCAL int mode = -1;
-    static SPU_THREAD_LOCAL unsigned minimum = 128;
-    if (mode < 0) {
-        const char* v = getenv("PS3_K3_POST_VK");
-        const char* job = getenv("PS3_K3_POST_EFFECT");
-        const char* threshold = getenv("PS3_K3_POST_MIN");
-        if (threshold) minimum = strtoul(threshold, NULL, 10);
-        mode = !v || (job && strcmp(job, K3_POST_EFFECT)) ? 0 :
-               !strcmp(v, "verify") ? 2 : !strcmp(v, "1");
-    }
-    if (!mode) return 0;
-    unsigned done = __atomic_load_n(hits, __ATOMIC_RELAXED);
-    if (done == UINT32_MAX || (mode == 2 && done >= 8)) return 0;
-    const unsigned n = ctx->gpr[counter]._u32[0];
-    if (!n || n % step || n / step > 4096) return 0;
-    // Sequential kernels are differential oracles; per-row waits dwarf AVX2.
-    if (mode == 1 && (!parallel || n / step < minimum)) return 0;
-    uint32_t ranges[16][3];
-    if (!post_independent(ctx->gpr, spans, parallel, n / step, ranges)) return 0;
-    _Static_assert(sizeof ctx->gpr == 2048 && SPU_LS_SIZE == 262144, "post state layout");
-    uint8_t* check = done < 8 ? malloc(2048 + SPU_LS_SIZE) : NULL;
-    if (done < 8 && !check) return 0;
-    if (!rsx_vk_post_loop(code, bytes, ctx->gpr, ctx->ls, check, masks, parallel ? n / step : 0,
-                          ranges, parallel)) {
-        free(check);
-        return 0;
-    }
-    if (check) {
-        reference(ctx->gpr, ctx->ls);
-        if (memcmp(check, ctx->gpr, 2048) || memcmp(check + 2048, ctx->ls, SPU_LS_SIZE)) {
-            size_t i = 0;
-            while (i < 2048 && check[i] == ((uint8_t*)ctx->gpr)[i]) ++i;
-            size_t j = 0;
-            while (j < SPU_LS_SIZE && check[2048+j] == ctx->ls[j]) ++j;
-            fprintf(stderr, "[post-vk] mismatch %s:%s count=%u gpr-byte=%zu ls=%zx\n",
-                    K3_POST_EFFECT, pc, n, i, j);
-            free(check);
-            __atomic_store_n(hits, UINT32_MAX, __ATOMIC_RELAXED);
-            return 1;
-        }
-        free(check);
-    }
-    unsigned count = done + 1;
-    if (!__atomic_compare_exchange_n(hits, &done, count, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-        return 1;
-    if (count == 1 || count == 8 || count == 9 || !(count & 65535))
-        fprintf(stderr, "[post-vk] %s:%s %s %u\n", K3_POST_EFFECT, pc,
-                count <= 8 ? "matched" : "dispatched", count);
-    return 1;
-}
-#define POST_RUN(pc) do { \
-    static unsigned hits; \
-    if (!post_gpu(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, spans_##pc, masks_##pc, &hits, UP_DISPATCH(pc))) \
-        UP_DISPATCH(pc)(ctx->gpr, ctx->ls); \
-} while (0)
-#else
-#define POST_RUN(pc) UP_DISPATCH(pc)(ctx->gpr, ctx->ls)
-#endif
 #define UP_REPLAY_RUN(pc, exit_loop) do { if (up_enabled(ctx)) { \
     static unsigned captures; \
     FILE* fixture = up_replay_begin(#pc, ctx, &captures); \
-    POST_RUN(pc); \
+    UP_DISPATCH(pc)(ctx->gpr, ctx->ls); \
     if (fixture) { \
         fwrite(ctx->gpr, 1, sizeof ctx->gpr, fixture); \
         fwrite(ctx->ls, 1, SPU_LS_SIZE, fixture); \
@@ -265,7 +169,7 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
     exit_loop; \
 } } while (0)
 #define UP_RUN(pc) UP_REPLAY_RUN(pc, SPU_RET(ctx))
-#if defined(K3_POST_81E80) || defined(K3_POST_SPV)
+#ifdef K3_POST_81E80
 #define UP_CONTINUE(pc) UP_REPLAY_RUN(pc, goto after_##pc)
 #else
 #define UP_CONTINUE(pc) do { if (up_enabled(ctx)) { up_##pc(ctx->gpr, ctx->ls); goto after_##pc; } } while (0)
