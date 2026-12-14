@@ -26,6 +26,8 @@ int main(int argc, char** argv)
     CHECK(argc >= 3 && argc <= 130);
     uint32_t count = argc - 2;
     size_t bytes = STATE_BYTES * count;
+    const char* rows = getenv("K3_REPLAY_ITERATIONS");
+    if (rows) CHECK(count == 1 && atoi(rows) > 0 && atoi(rows) <= 4096);
 #endif
     VkInstance instance;
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -56,6 +58,10 @@ int main(int argc, char** argv)
         .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
     VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi };
+#ifdef POST_FP
+    VkPhysicalDeviceFeatures features = {.shaderInt64 = VK_TRUE};
+    di.pEnabledFeatures = &features;
+#endif
     VkDevice dev;
     VK(vkCreateDevice(gpu, &di, NULL, &dev));
     VkQueue queue;
@@ -63,6 +69,9 @@ int main(int argc, char** argv)
     VkBuffer buf;
     VkBufferCreateInfo bi = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT };
+#ifndef SCENE_BATCH
+    if (rows) bi.size *= 2;
+#endif
     VK(vkCreateBuffer(dev, &bi, NULL, &buf));
     VkMemoryRequirements req;
     VkPhysicalDeviceMemoryProperties props;
@@ -82,7 +91,7 @@ int main(int argc, char** argv)
     VK(vkAllocateMemory(dev, &alloc, NULL, &mem));
     VK(vkBindBufferMemory(dev, buf, mem, 0));
     void* mapped;
-    VK(vkMapMemory(dev, mem, 0, bytes, 0, &mapped));
+    VK(vkMapMemory(dev, mem, 0, bi.size, 0, &mapped));
     uint8_t *expected = malloc(bytes), *before = malloc(bytes);
     CHECK(expected && before);
 #ifdef SCENE_BATCH
@@ -109,14 +118,14 @@ int main(int argc, char** argv)
         .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &layout };
     VkDescriptorSet set;
     VK(vkAllocateDescriptorSets(dev, &si, &set));
-    VkDescriptorBufferInfo db = {buf, 0, bytes};
+    VkDescriptorBufferInfo db = {buf, 0, bi.size};
     VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = set, .descriptorCount = 1, .descriptorType = binding.descriptorType, .pBufferInfo = &db };
     vkUpdateDescriptorSets(dev, 1, &write, 0, NULL);
 #ifdef SCENE_BATCH
     uint32_t args[] = {80,30,88,92,1,IN*count/4};
 #else
-    uint32_t args[] = {count};
+    uint32_t args[] = {rows ? (uint32_t)atoi(rows) : count};
 #endif
     VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof args};
     VkPipelineLayoutCreateInfo pli = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -138,6 +147,23 @@ int main(int argc, char** argv)
     VkComputePipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = shader, .pName = "main" }, .layout = pl };
+#ifndef SCENE_BATCH
+    char path[4096];
+    int length = snprintf(path, sizeof path, "%s", argv[1]);
+    CHECK(length > 4 && length + 1 < sizeof path);
+    strcpy(path + length - 4, ".spec");
+    FILE* spec_file = fopen(path, "rb");
+    CHECK(spec_file);
+    uint32_t constants[64];
+    size_t entries = fread(constants, sizeof(uint32_t), 64, spec_file);
+    CHECK(fgetc(spec_file) == EOF && !ferror(spec_file));
+    fclose(spec_file);
+    VkSpecializationMapEntry map[64];
+    for (uint32_t i = 0; i < entries; ++i)
+        map[i] = (VkSpecializationMapEntry){i, 4*i, 4};
+    VkSpecializationInfo spec = {entries, map, entries*4, constants};
+    if (entries) ci.stage.pSpecializationInfo = &spec;
+#endif
     VkPipeline pipe;
     VK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
     VkCommandPoolCreateInfo cpi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family };
@@ -155,7 +181,7 @@ int main(int argc, char** argv)
 #ifdef SCENE_BATCH
     vkCmdDispatch(cb, 10, 4, count);
 #else
-    vkCmdDispatch(cb, (count + 7)/8, 1, 1);
+    vkCmdDispatch(cb, rows ? (args[0]+63)/64 : (count + 7)/8, 1, 1);
 #endif
     VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
@@ -210,15 +236,22 @@ int main(int argc, char** argv)
         if (pass) cpu_us += (t1.tv_sec-t0.tv_sec)*1e6 + (t1.tv_nsec-t0.tv_nsec)/1e3;
         CHECK(!memcmp(cpu, expected, bytes));
         memcpy(mapped, before, bytes);
+        uint8_t* result = mapped;
+        if (rows) {
+            result += bytes;
+            memcpy(result, before, bytes);
+        }
         clock_gettime(CLOCK_MONOTONIC, &t0);
         VK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
         VK(vkQueueWaitIdle(queue));
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (pass) us += (t1.tv_sec-t0.tv_sec)*1e6 + (t1.tv_nsec-t0.tv_nsec)/1e3;
-        if (memcmp(mapped, expected, bytes))
+        if (memcmp(result, expected, bytes))
             for (size_t j = 0; j < bytes; ++j)
-                if (((uint8_t*)mapped)[j] != expected[j]) {
-                    fprintf(stderr, "%s mismatch at byte %zu\n", argv[2+j/STATE_BYTES], j%STATE_BYTES);
+                if (result[j] != expected[j]) {
+                    fprintf(stderr, "%s mismatch at byte %zu (GPU %08x, CPU %08x)\n",
+                            argv[2+j/STATE_BYTES], j%STATE_BYTES,
+                            ((uint32_t*)result)[j/4], ((uint32_t*)expected)[j/4]);
                     return 2;
                 }
     }

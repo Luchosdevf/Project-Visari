@@ -19,6 +19,7 @@ The final `.local/ps3recomp/` directory appears only after all steps succeed.
 | `patches/visari-session.patch` | Revisioned font-library initialization, optional disc probes and GCM handler diagnostics |
 | `patches/window-hud.patch` | Window overlay, presentation timing and diagnostic controls |
 | `patches/xxh3.patch` | Optional full-span texture mutation checks with libxxhash |
+| `patches/zz-post-compute.patch` | Optional independent compute queue and shaderInt64 capability for post loops |
 | `patches/tests.patch` | Regression coverage in the SDK's test harnesses |
 | `overlay/` | New headers, compute shader sources and test files absent from the base |
 

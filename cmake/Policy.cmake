@@ -27,6 +27,10 @@ if(NOT CMAKE_CROSSCOMPILING AND EXISTS "/proc/cpuinfo")
     endif()
 endif()
 option(K3_ZEN3_POST "Target Zen 3 for the lifted SPU post-processing jobs" ${K3_NATIVE_5600G})
+option(K3_POST_COMPUTE "Build experimental Vulkan post kernels (requires Zen 3 post)" OFF)
+if(K3_POST_COMPUTE AND NOT (K3_ZEN3_POST AND PS3RECOMP_RSX_VULKAN))
+    message(FATAL_ERROR "K3_POST_COMPUTE needs K3_ZEN3_POST and Vulkan")
+endif()
 option(K3_ZEN3_POST_81E80 "Build the two experimental jm_post 01181E80 row kernels" OFF)
 if(K3_ZEN3_POST)
     set(K3_POST_JOBS ${K3_CAMPAIGN_SPU_JOBS})
@@ -83,6 +87,21 @@ if(K3_ZEN3_POST)
     set_property(SOURCE "${UP_DIR}/spu_recomp.c" APPEND PROPERTY
                  COMPILE_DEFINITIONS K3_UPSAMPLE_SIMD)
     if(PS3RECOMP_RSX_VULKAN)
+        if(K3_POST_COMPUTE)
+            foreach(effect IN ITEMS mlaa motion_blur depth_of_field horizontal_blur vertical_blur upsample)
+                set(job_c "${SPU_DIR}/k3_post_${effect}/spu_recomp.c")
+                set(header "${CMAKE_CURRENT_BINARY_DIR}/k3_${effect}_compute.h")
+                add_custom_command(OUTPUT "${header}"
+                    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/post_compute.py"
+                            "${effect}" "${PS3RECOMP_DIR}" "${K3_GLSLANG}" "${header}"
+                    DEPENDS "${job_c}" "${UP_DIR}/kernel.py" "${PROJECT_SOURCE_DIR}/tools/post_compute.py"
+                            "${PROJECT_SOURCE_DIR}/tools/post_math.glsl"
+                            "${PS3RECOMP_DIR}/runtime/spu/spu_helpers.h" VERBATIM)
+                set_property(SOURCE "${job_c}" APPEND PROPERTY OBJECT_DEPENDS "${header}")
+                set_property(SOURCE "${job_c}" APPEND PROPERTY COMPILE_DEFINITIONS
+                    K3_POST_SPV="${header}" K3_POST_EFFECT="${effect}")
+            endforeach()
+        endif()
         foreach(mode IN ITEMS tile scene)
             set(header "${CMAKE_CURRENT_BINARY_DIR}/k3_${mode}_spv.h")
             set(defines "")
