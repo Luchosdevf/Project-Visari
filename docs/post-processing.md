@@ -1,8 +1,47 @@
 # Post-processing on Linux
 
+## Launcher AA and FIFO screening (base `a67e20a`)
+
+The Linux launcher now requests Vulkan FXAA by default, retaining the
+original MLAA fallback when FXAA cannot initialize. `--aa mlaa` selects
+the original explicitly. `profiling/campaign.py` keeps MLAA as its
+historical control; `--launcher-aa` removes any inherited AA override and
+requires evidence of an actual filtered scene copy. An explicit
+`PS3_K3_AA=fxaa` capture requires the same evidence. This does not establish
+visual parity between the filters or certify every frame.
+
+Warm isolated campaign, 40 headless intervals per run with CPU sampling.
+Unless noted, paired series ran forward and then in reverse. No change
+to Motion Blur, DoF radius, DMA or guest synchronization was retained.
+
+* `fastpost-a/b/c`: FXAA control, guarded constant shuffles in motion
+  5700 and DoF 5668, or direct fragment-length byte scan. Mean/p95/p99
+  were 120.88/138.33/145.44, 126.31/145.93/158.36 and
+  122.32/142.84/146.67 ms. Shuffles passed 2,560 GPR/LS checks and
+  7M FP lanes. Motion/DoF CPU dropped from 19.37/16.31 to 18.64/16.18 ms,
+  but total worker CPU rose from 713.67 to 754.24 ms. Removed. One major
+  fault sample in a2 and four in c1. Byte scanning passed eight Vulkan
+  scenes but did not show a sustained benefit.
+* `fastfifo-a/b/c` (single pass): native, pipeline index, index + byte
+  scan at 119.88/119.62/120.42 ms mean. Removed byte scanning.
+* `texsnap-a/b/c`: native, pipeline index, index + per-draw texture
+  decoding snapshot. Pipeline lookup fell from 7.73 to 7.50 to 6.98 ms,
+  but mean/p95/p99 were 120.30/139.67/149.29, 121.72/142.67/150.26 and
+  120.30/137.57/157.69 ms. `texsolo` BAAB isolated the snapshot:
+  121.32/141.89/151.76 → 122.93/140.71/146.09 ms. Worker CPU rose from
+  719.15 to 753.52 ms. Both paths passed eight exact Vulkan scenes.
+  Removed the snapshot and left indexing off.
+* `launcher-fxaa` after rebuilding without the trials: 8.260 flips/s,
+  121.06/139.12/148.67 ms, maximum 148.67, 1% low 6.73. FIFO wall/CPU/link
+  94.30/65.00/23.42 ms; submit/fence/NV0039 6.88/28.60/1.69 ms;
+  1,305 draws, GPU 21.11 ms and 23.8% device busy. Worker CPU/queue
+  712.86/64.41 ms, zero major fault samples, trace losses or ≥90 ms parks.
+  2,560 motion and 3,840 DoF jobs, no MLAA jobs recorded. The longest
+  interval included a 42.09 ms link wait attributed to skinning. CTest 3/3.
+
 ## AA selection and post grids (base `6667982`)
 
-Use `./scripts/run.sh --aa fxaa .local/no-video` for the experimental
+Use `./scripts/run.sh --aa fxaa .local/no-video` for the Vulkan
 performance route. Keep `--aa mlaa` as the fidelity reference. FXAA is a
 different filter on the 1280×720 pre-HUD scene, not a pixel-equivalent
 implementation of MLAA. No higher internal resolution was tested.

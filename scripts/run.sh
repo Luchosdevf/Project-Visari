@@ -4,10 +4,10 @@ set -euo pipefail
 usage() {
     printf 'Usage: %s [--aa mlaa|fxaa] [--fifo custom|legacy] [--controller-db FILE] DISC_ROOT\n' "${0##*/}"
     printf '       %s --precompile-shaders\n' "${0##*/}"
-    printf 'Defaults: original MLAA, custom RSX consumer, SDL2 mappings. FXAA is experimental.\n'
+    printf 'Defaults: Vulkan FXAA, custom RSX consumer, SDL2 mappings. Use --aa mlaa for original AA.\n'
 }
 
-aa=${PS3_K3_AA:-mlaa}
+aa=${PS3_K3_AA:-fxaa}
 precompile_shaders=0
 while (( $# )); do
     case $1 in

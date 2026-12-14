@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--qa", type=Path, required=True, help="private fixture with disc/ and hdd0/")
     parser.add_argument("--prime", type=Path, default=BUILD/"spirv-cache")
     parser.add_argument("--cold", action="store_true")
+    parser.add_argument("--launcher-aa", action="store_true",
+                        help="test the launcher's AA default instead of the MLAA reference")
     parser.add_argument("--botzone", action="store_true",
                         help="use the offline Botzone menu route with the QA profile")
     parser.add_argument("--cpu", action="store_true", help="sample native workers via perf_event_open")
@@ -50,6 +52,11 @@ def main():
         else:
             shutil.copytree(args.prime, spirv)
         env["VISARI_TMP_HDD1"] = str(int(args.tmp_hdd1))
+        # Preserve the historical fidelity baseline even when launcher defaults change.
+        if args.launcher_aa:
+            env.pop("PS3_K3_AA", None)
+        else:
+            env.setdefault("PS3_K3_AA", "mlaa")
         env["VISARI_BOTZONE"] = str(int(args.botzone))
         if args.botzone:
             env.update(PAD_SCRIPT="12:0x4000,28:0x0008", K3_FIFO_TRACE_START="175",
@@ -74,14 +81,19 @@ def main():
             subprocess.run(["bash", "profiling/run_fifo_capture.sh", cap, qa/"disc", qa/"hdd0"],
                            cwd=PORT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         presses = []
+        filtered = False
         with (cap/"runtime.log").open(errors="replace") as runtime:
             for line in runtime:
+                if "[RSX vulkan] scene FXAA:" in line:
+                    filtered = True
                 if line.startswith("[cellPad] PAD_FILE press "):
                     presses.append(int(line.split()[-1], 16))
                 if re.search(r"FATAL|CROSS-IMAGE|spu-depth|no free resident|SPU_ERR", line):
                     raise RuntimeError(f"runtime error: {line[:200]}")
                 if line.startswith(("[blur-", "[post-vk]", "[chain]", "[tile]")) and "mismatch" in line:
                     raise RuntimeError(f"post verification failed: {line[:200]}")
+        if (args.launcher_aa or env.get("PS3_K3_AA") == "fxaa") and not filtered:
+            raise RuntimeError("No FXAA scene copy observed; cannot use this capture as FXAA")
         if args.botzone and presses != [0x0040] * 3 + [0x4000] * 3:
             raise RuntimeError(f"Botzone input incomplete: {presses}")
         with (cap/"frame.ftrace").open() as trace:

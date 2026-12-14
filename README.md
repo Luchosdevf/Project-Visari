@@ -28,8 +28,8 @@ firmware, keys, translated game code or ready-to-run binary are provided.
 - **Graphics:** a custom RSX FIFO consumer, Vulkan guest shader translation,
   persistent caches, texture pooling, batched draws and compute-based R16 conversion.
   The 1280×720 path publishes big-endian R32F depth data to the SPUs before
-  label release, correcting excessive blur. The original MLAA path is the default;
-  FXAA is experimental.
+  label release, correcting excessive blur. The Linux launcher selects Vulkan
+  FXAA at 720p. Use `--aa mlaa` to restore the original filter.
 - **Audio:** the runtime implements Cell Audio output through SDL2. Audio
   synchronization throughout the game has not been verified.
 - **Input:** SDL2 hot-plug, stable controller ports, analog sticks and triggers,
@@ -90,8 +90,8 @@ python3 tools/disc_view.py "$DISC" .local/no-video
 ```
 
 Use `./scripts/run.sh "$DISC"` to investigate the full disc path. Cinematics
-can block progress. The launcher defaults to X11, Vulkan, MLAA and the custom
-FIFO. Run `./scripts/run.sh --help` for the legacy FIFO, experimental AA and
+can block progress. The launcher defaults to X11, Vulkan, FXAA and the custom
+FIFO. Run `./scripts/run.sh --help` for the legacy FIFO, AA selection and
 SDL2 controller mapping options. Interactive input is manual.
 
 Saves persist in `.local/hdd0`. The launcher creates a fresh temporary HDD1
