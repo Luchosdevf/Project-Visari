@@ -1,5 +1,19 @@
 # Campaign and Botzone measurement notes
 
+## Linux Vulkan report default (base `02acd7a`)
+
+Enable bounded reports to reduce per-report submissions, based on the
+783 BAAB below and manual play (user-reported 15–20 presentation FPS).
+`repq-default-d1`, warm isolated FXAA campaign with `rep-full` watches,
+no report override, 40 intervals: 46.20 report submits vs 178.82 in
+`repq-check0`. All 6,164 queued reports matched in order with no observed
+pending accesses. Keep watching for uninstrumented readers.
+Diagnostic only: 9.091 RSX flips/s, low 7.13, mean/p95/p99/max
+109.99/130.54/140.21/140.21 ms, worker CPU 663.65, FIFO wall/CPU/link
+77.34/56.01/29.04, submit/fence/NV0039 3.23/19.99/1.49, GPU 20.43
+(23.4%), 1,298 draws, 129.73 MiB feedback, 26.04 MiB depth per interval.
+67 host presents, no major fault samples. CTest 3/3 passed.
+
 ## Native WWS consumers and bounded reports (base `3078a69`)
 
 Same isolated FXAA campaign as below. `phase-final` ABBA, 100 intervals
@@ -36,14 +50,15 @@ mean/p95/p99 113.37/133.20/138.52 → 111.51/128.46/132.09,
 33,792 differential leaf checks across 1,056 entries, including 26
 01031280 and 37 01041100 entries. This is not full image equivalence.
 
-### Optional `PS3_K3_REPORT_BATCH=1`
+### Bounded `PS3_K3_REPORT_BATCH=1`
 
 Hold at most eight mapped, aligned, type-1 MAIN geometry reports from
 single 0x41800 packets. Wait for both Vulkan lanes before publication.
 Exclude observed PPU clock slots, unrelated contexts, semaphore, control,
 transfer and drain boundaries. The conservative ZPASS value is unchanged.
 Timestamps are generated at retirement, not at issue. Range selection
-does not rule out other readers, so keep this experiment off by default.
+does not rule out other readers. These trials predate the Linux Vulkan
+default change; use `PS3_K3_REPORT_BATCH=0` to reproduce the reference.
 
 `repq-check0/1`, 40 watched intervals: 7,925 reports each; order varied
 even between independent reference runs. Compare each queued event to

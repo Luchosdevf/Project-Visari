@@ -361,6 +361,10 @@ static void configure_k3_runtime()
     setenv("GCM_FIFO_CUSTOM", "1", 0);
     setenv("PS3_RSX_DENSE16", "1", 0);
 #ifdef PS3RECOMP_RSX_VULKAN
+#ifdef __linux__
+    // Retire eligible geometry reports together after both Vulkan lanes finish.
+    setenv("PS3_K3_REPORT_BATCH", "1", 0);
+#endif
     setenv("PS3RECOMP_VK_DRAW_BATCH", "1", 0);
     setenv("PS3RECOMP_VK_DRAW_BATCH_LIMIT", "32", 0);
     setenv("PS3RECOMP_VK_DRAW_INFLIGHT", "2", 0);

@@ -73,9 +73,9 @@ Linux records Vulkan colour feedback copies with the draw batch. Use
 the producer but wait before returning the snapshot.
 
 `PS3_K3_GFX_LIFTS=263` restores the previous Linux WWS set (default:
-`783`). `PS3_K3_REPORT_BATCH=1` is an opt-in BCUS98234 experiment:
-queue up to eight eligible MAIN visibility reports, then wait for GPU
-completion and publish them in FIFO order. The default `0` waits at
+`783`). Linux Vulkan defaults to `PS3_K3_REPORT_BATCH=1`: queue up to
+eight eligible MAIN visibility reports, then wait for GPU completion
+and publish them in FIFO order. Set `PS3_K3_REPORT_BATCH=0` to wait at
 each report. Report timing and all consumers are not fully verified.
 
 The default build uses SSE4.1 in SPU translation units. On a native Ryzen 5
