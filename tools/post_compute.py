@@ -308,6 +308,13 @@ def blur_batch(job, pc, source):
         raise ValueError(f"Unexpected cross-row dependence at {pc}")
     if not {17, 20, 21, 22} <= written:
         raise ValueError("Outer comparison register survives the row")
+    if vertical:
+        # The upper lanes of r84 carry changing job metadata. The row
+        # copies them into r6, used only by its trip-counter decrement.
+        uses = [line.strip() for line in (prefix+loop).splitlines() if "ctx->gpr[6]" in line]
+        if len(uses) != 1 or not re.fullmatch(
+                r"ctx->gpr\[6\] = spu_ai\(ctx->gpr\[6\], -\d+\);", uses[0]):
+            raise ValueError(f"Vertical trip counter affects pixels at {pc}")
     for line in prefix.splitlines():
         if line.strip() and "/*" not in line and not re.fullmatch(
                 r"\s*ctx->gpr\[\d+\] = spu_(ai|a|ila|mpy|mpya|mpyui|shufb|ls_read128)\(.*\);", line):
@@ -318,25 +325,31 @@ def blur_batch(job, pc, source):
     if not selectors <= constants:
         raise ValueError(f"Nonconstant blur selectors at {pc}")
     prefix = prefix.replace("ctx->gpr", "r")
-    link = dict(zip(LOOPS[job], (0x4C20, 0x4CCC, 0x4CFC, 0x4C84) if vertical
-                    else (0x4C20, 0x4CC4, 0x4CF4, 0x4C7C)))[pc]
+    pair = LOOPS[job].index(pc)
+    link = ((0x4C20, 0x4CCC, 0x4CFC, 0x4C84) if vertical
+            else (0x4C20, 0x4CC4, 0x4CF4, 0x4C7C))[pair]
     helper = f"""static void prefix_{pc}(spu_context* ctx, u128* r) {{{prefix}}}
-#define BATCH_{pc} prefix_{pc}, {vertical}, {link}, {87 if link in (0x4CF4,0x4CFC) else 80}"""
+#define BATCH_{pc} prefix_{pc}, {vertical}, {link}, {87 if link in (0x4CF4,0x4CFC) else 80}, {pair}"""
     # The ordinary one-row ABI is unchanged. High bits encode a batch only
     # for the runtime, and only the last row exports live registers.
     source = source.replace("uint cases;", "uint packedCases;").replace(
         "if (id >= cases) return;", """uint cases = packedCases & 65535u;
-    uint height = max(1u, packedCases >> 16);
+    uint height = max(1u, (packedCases >> 16) & 255u);
+    uint slot = ((packedCases >> 24) & 127u) * 33024u;
+    bool second = (packedCases & 0x80000000u) != 0u;
+    if (second) id += 4u * cases;
+    if (second && id >= cases * (height-4u)) return;
     if (id >= cases * height) return;
     uint row = id / cases;""").replace(
-        "uint lane = id,", "uint lane = id % cases,").replace(
+        "uint lane = id, base = 0u, result = 16512u;",
+        "uint lane = id % cases, base = slot + (second ? 16512u : 0u), result = slot + (second ? 0u : 16512u);").replace(
         "if (lane + 1u != cases)", "if (id + 1u != cases * height)")
     setup = ["if (row != 0u) {",
-             f"r3 = words[81] + (row-1u)*words[{85+vertical}];",
-             f"r4 = words[82] + (row-1u)*words[{83 if vertical else 86}];",
-             "r5 = words[83];"]
+             f"r3 = words[base+81] + (row-1u)*words[base+{85+vertical}];",
+             f"r4 = words[base+82] + (row-1u)*words[base+{83 if vertical else 86}];",
+             "r5 = words[base+83];"]
     if vertical:
-        setup.append("r6 = words[84];")
+        setup.append("r6 = words[base+84];")
     setup.extend(op for op in translate(normalized) if op.split(" = ")[0] not in selectors)
     setup.append("}")
     # Save the prologue's induction variables before the backward slice

@@ -11,12 +11,16 @@ static void blur_next(u128* r, unsigned vertical, unsigned counter)
     r[counter] = spu_ai(r[counter],1);
 }
 
+int rsx_vk_blur_chain(const uint32_t*, size_t, const uint8_t*, const void*,
+                      const uint8_t*, const uint32_t (*)[3], unsigned, unsigned,
+                      unsigned, unsigned, unsigned, unsigned, void*);
+
 static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
                       unsigned counter, unsigned step, unsigned count, const char* pc,
                       const post_span* spans, const uint8_t* masks, unsigned* hits,
                       void (*reference)(u128*, uint8_t*),
                       void (*prefix)(spu_context*, u128*),
-                      unsigned vertical, unsigned link, unsigned outer)
+                      unsigned vertical, unsigned link, unsigned outer, unsigned pair)
 {
     static SPU_THREAD_LOCAL int mode = -1;
     if (mode < 0) {
@@ -24,6 +28,8 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
         const char* effect = getenv("PS3_K3_POST_EFFECT");
         mode = !v || (effect && strcmp(effect,K3_POST_EFFECT)) ? 0 :
                !strcmp(v,"verify-blur") ? 2 : !strcmp(v,"blur");
+        const char* chain = getenv("PS3_K3_BLUR_CHAIN");
+        if (mode && chain && !strcmp(chain,"1")) mode += 2;
     }
     u128* r = ctx->gpr;
     if (!mode || r[0]._u32[0] != link || r[outer]._u32[0] != 1) return 0;
@@ -61,6 +67,53 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
     const uint32_t ranges[][3] = {{src,end-src,0},{vertical ? 0x5de0 : 0x6350,0xb0,0},
                                   {dst,height*stride,1}};
     int verify = mode == 2 || done < 8;
+    if (mode >= 3) {
+        if (height <= 8 || (vertical && pitch != stride)) return 0;
+        verify = mode == 4 || done < 8;
+        uint8_t* middle = ctx->ls + dst + 4*stride;
+        uint8_t* expected = vertical && verify ? malloc(2048+height*stride) : NULL;
+        if (vertical && verify && !expected) return 0;
+        if (!rsx_vk_blur_chain(code,bytes,masks,r,ctx->ls,ranges,lanes,height,
+                               pair,vertical,first,stride,middle)) {
+            free(expected);
+            return 0;
+        }
+        /* Horizontal publication remains guest-owned. For vertical, the
+         * halo and final register-producing rows stay on the original path. */
+        if (expected) memcpy(expected,r,2048);
+        for (unsigned y=0;y<height;y++) {
+            if (y) blur_next(r,vertical,outer);
+            if (y>=4 && y<height-4) continue;
+            if (y) prefix(ctx,r);
+            reference(r,ctx->ls);
+        }
+        if (expected) {
+            /* Only the disjoint destination was modified. Recompute it
+             * from the original registers and leave the CPU result live. */
+            memcpy(expected+2048,ctx->ls+dst,height*stride);
+            for (unsigned i=0;i<128;i++) {
+                u128 tmp=r[i];
+                r[i]=((u128*)expected)[i];
+                ((u128*)expected)[i]=tmp;
+            }
+            for (unsigned y=0;y<height;y++) {
+                if (y) {
+                    blur_next(r,vertical,outer);
+                    prefix(ctx,r);
+                }
+                reference(r,ctx->ls);
+            }
+            if (memcmp(expected,r,2048) || memcmp(expected+2048,ctx->ls+dst,height*stride)) {
+                fprintf(stderr,"[blur-chain] mismatch %s\n",pc);
+                __atomic_store_n(hits,UINT32_MAX,__ATOMIC_RELAXED);
+            }
+        }
+        free(expected);
+        if (__atomic_compare_exchange_n(hits,&done,done+1,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)
+            && (done == 0 || done == 7 || done == 8 || !((done+1)&1023)))
+            fprintf(stderr,"[blur-chain] %s %s count=%u\n",pc,verify?"matched":"published",done+1);
+        return 1;
+    }
     uint8_t* check = verify ? malloc(2048+SPU_LS_SIZE) : NULL;
     if (verify && !check) return 0;
     int used = rsx_vk_post_loop(code,bytes,r,ctx->ls,check,masks,lanes,ranges,3,height);

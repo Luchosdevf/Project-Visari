@@ -1,5 +1,39 @@
 # Post-processing on Linux
 
+## Asynchronous paired blur
+
+Use `PS3_K3_POST_VK=verify-blur PS3_K3_BLUR_CHAIN=1` for differential
+testing or `PS3_K3_POST_VK=blur PS3_K3_BLUR_CHAIN=1` for publication.
+Do not restrict the effect: the path needs both directions. The default
+is off. A horizontal job submits two dispatches in one command buffer
+with a compute-to-compute barrier, using one of 12 private storage slots.
+Vertical reads the horizontal output directly. The SPU still publishes
+the horizontal result independently; other readers may need it.
+
+The first vertical job teaches the backend the layout, constants and
+specialization. Later vertical jobs check the fence with zero timeout,
+compare the full central input and relevant parameters, and consume only
+the interior rows. Four rows at either end remain on the host for neighbor
+samples, read-ahead and register reconstruction. An unavailable or stale
+slot falls back to native execution. Verification compares the final
+register file and complete output tile with the native path, retaining
+the latter. A mismatch disables that hook. An earlier experiment racing
+CPU rows against a same-job dispatch avoided just 4,264 of 112,448 rows.
+
+`blurchain-check3` matched 997 of the first 2,048 vertical requests reaching
+the backend in campaign and `blurchain-bot` 8,839 of 16,384 in Botzone,
+without a reported mismatch. These counts include warmup; a busy backend
+can decline a request before counting it. `blurpair` campaign ABBA (two
+100-interval runs per mode) used the same isolated warm setup as below:
+
+| Variant | Flips/s / low | Mean/p95/p99/max ms | H/V CPU | Unlock | Worker CPU/queue | FIFO wall/CPU/link | Graphics/busy | Draws | Submit/fence/NV0039 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a native | 7.477/5.83 | 133.74/159.83/168.47/174.21 | 2.38/3.26 | 24.06 | 804.53/53.26 | 96.24/69.46/33.72 | 20.14/23.2% | 1520 | 7.44/26.79/1.34 |
+| b paired | 7.476/5.78 | 133.76/160.63/170.83/173.14 | 3.30/2.70 | 25.54 | 804.96/51.57 | 95.97/69.31/34.08 | 20.18/25.1% | 1520 | 7.55/26.72/1.27 |
+
+No trace losses or ≥90 ms parks. The gain in vertical worker time was
+smaller than the additional cost at the horizontal producer.
+
 ## Whole-tile horizontal and vertical blur
 
 With `K3_ZEN3_POST` and `K3_POST_COMPUTE` enabled, use

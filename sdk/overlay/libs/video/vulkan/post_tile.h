@@ -1,6 +1,15 @@
 /* Private compute queue for a synchronous, guest-visible post tile. No
  * graphics command buffer or descriptor can be touched by an SPU worker. */
 static pthread_mutex_t tile_lock = PTHREAD_MUTEX_INITIALIZER;
+enum { BLUR_SLOTS = 12, BLUR_STATE = 2048+262144 };
+typedef struct {
+    VkCommandBuffer cb;
+    VkFence fence;
+    VkPipeline h, v;
+    u32 ha, va, dst, pair;
+    int pending, valid;
+    u8 tables[176], params[96];
+} blur_slot;
 static struct {
     VkQueue queue;
     u32 family;
@@ -15,13 +24,18 @@ static struct {
     VkFence done;
     vk_buffer storage;
     int failed;
+    blur_slot slots[BLUR_SLOTS];
+    struct { VkPipeline pipeline; u32 lanes, stride; u8 tables[176], params[96]; } learned[16];
+    u32 next, submitted, requests, reused;
 } tile;
 
 static void tile_shutdown(void)
 {
     pthread_mutex_lock(&tile_lock);
     if (tile.queue) {
-        if (tile.failed) vk_device_idle();
+        if (tile.failed || tile.submitted) vk_device_idle();
+        for (unsigned i=0;i<BLUR_SLOTS;i++)
+            if (tile.slots[i].fence) pvkDestroyFence(s_vk.device,tile.slots[i].fence,NULL);
         if (tile.commands) pvkDestroyCommandPool(s_vk.device, tile.commands, NULL);
         if (tile.done) pvkDestroyFence(s_vk.device, tile.done, NULL);
         for (unsigned i = 0; i < 24; ++i)
@@ -61,7 +75,9 @@ static int tile_create(void)
     const VkDescriptorSetAllocateInfo ds = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = tile.pool, .descriptorSetCount = 1, .pSetLayouts = &tile.bindings };
     VK_CHECK(pvkAllocateDescriptorSets(s_vk.device, &ds, &tile.set), "tile set");
-    if (vk_create_host_buffer_with_preference(&tile.storage, 2u * (2048 + 262144),
+    const char* cascade = getenv("PS3_K3_BLUR_CHAIN");
+    unsigned slots = cascade && !strcmp(cascade,"1") ? BLUR_SLOTS : 0;
+    if (vk_create_host_buffer_with_preference(&tile.storage, (1+slots)*2u*BLUR_STATE,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_HOST_CACHED)) return -1;
     const VkDescriptorBufferInfo bi = {tile.storage.buf, 0, tile.storage.size};
     const VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -113,6 +129,8 @@ static int tile_pipeline(const u32* code, size_t bytes, VkPipeline* pipeline,
     tile.kernels[i].pipeline = *pipeline;
     return 0;
 }
+
+#include "post_blur.h"
 
 static int tile_dispatch(VkPipeline pipeline, const u32 args[6], u32 nx, u32 ny)
 {
