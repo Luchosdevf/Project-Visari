@@ -93,9 +93,23 @@ def report(root, frames, binary):
     marker = float((root/"events.tsv").read_text().split()[0])
     offset = float((root/"host-offset").read_text())
     with (root/"frame.ftrace").open() as trace:
-        flips = sorted({float(s.split()[4])/1e6 for s in trace if s.startswith("8 ")})
-    flips = [t for t in flips if t >= marker]
+        complete = next(trace).strip().endswith(" dropped=0")
+        flips, parks = set(), []
+        for line in trace:
+            if line.startswith("8 "):
+                t = float(line.split()[4])/1e6
+                if t >= marker:
+                    flips.add(t)
+            elif line.startswith("20 "):
+                _, _, _, ea, lo, hi = line.split()
+                if float(hi) - float(lo) >= 90000:
+                    parks.append((float(lo)/1e6 + offset, float(hi)/1e6 + offset, ea))
+    flips = sorted(flips)
     begin, end = flips[0]+offset, flips[frames]+offset
+    # Attribute only complete parks. A busy worker need not own the link.
+    parks = sorted((lo, hi, ea) for lo, hi, ea in parks if begin <= lo < hi <= end)
+    starts = [lo for lo, _, _ in parks]
+    park_cpu = defaultdict(Counter)
     maps = (root/"host.maps").read_text().splitlines()
     base = int(next(s for s in maps if s.endswith("/Killzone3Recomp")).split("-")[0], 16)
     libs = []
@@ -127,6 +141,10 @@ def report(root, frames, binary):
             counts[name] += 1
             groups[group] += 1
             threads[tid][group] += 1
+            if parks:
+                i = bisect_right(starts, float(t)) - 1
+                if i >= 0 and float(t) < parks[i][1]:
+                    park_cpu[i][tid, name] += 1
     if partial:
         print("INCOMPLETE: sample loss, do not compare absolute CPU times.")
     print(f"{sum(counts.values())} samples; approximate aggregate ms CPU/frame:")
@@ -135,6 +153,11 @@ def report(root, frames, binary):
     for tid,c in sorted(threads.items(), key=lambda x:-sum(x[1].values()))[:10]:
         print(tid, round(sum(c.values())*.75/frames,2),
               [(k,round(v*.75/frames,2)) for k,v in c.most_common(6)])
+    if complete and not partial:
+        for i, (lo, hi, ea) in enumerate(parks):
+            print(f"FIFO park {ea} {lo:.6f}..{hi:.6f} ({(hi-lo)*1000:.2f} ms); "
+                  "concurrent samples (tid, symbol), not proof of dependency:",
+                  park_cpu[i].most_common(8))
 
 
 if __name__ == "__main__":

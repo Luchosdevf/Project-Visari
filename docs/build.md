@@ -72,8 +72,12 @@ Linux records Vulkan colour feedback copies with the draw batch. Use
 `PS3RECOMP_VK_BATCH_FEEDBACK=0` for synchronous snapshots or `2` to join
 the producer but wait before returning the snapshot.
 
-`PS3_K3_GFX_LIFTS=263` restores the previous Linux WWS set (default:
-`783`). Linux Vulkan defaults to `PS3_K3_REPORT_BATCH=1`: queue up to
+Linux uses `PS3_K3_GFX_LIFTS=1823`. Set `PS3_K3_GFX_LIFTS=783` to
+restore the previous WWS set. `PS3_RSX_VECTOR_FP16=0` selects scalar
+linear FP16 texture decoding. `PS3_RSX_DIRECT_TEXTURE_UPLOAD=0` restores
+the intermediate CPU copy for ordinary Vulkan texture uploads.
+
+Linux Vulkan defaults to `PS3_K3_REPORT_BATCH=1`: queue up to
 eight eligible MAIN visibility reports, then wait for GPU completion
 and publish them in FIFO order. Set `PS3_K3_REPORT_BATCH=0` to wait at
 each report. Report timing and all consumers are not fully verified.

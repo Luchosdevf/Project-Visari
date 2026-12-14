@@ -117,10 +117,10 @@ __attribute__((constructor)) static void register_wws_overlays(void)
      * PS3_K3_GFX_LIFTS=0 keeps the interpreter for these overlays. */
     const char* gfx = getenv("PS3_K3_GFX_LIFTS");
     char* end = NULL;
-    /* Runs before configure_k3_runtime(). Add 01031280 and 01041100 to
-     * the previous Linux set (263). Keep the interpreter selectable. */
+    /* Runs before configure_k3_runtime(). Add 01191700 and 0104E880 to
+     * the previous Linux set (783). Keep the interpreter selectable. */
 #ifdef __linux__
-    const unsigned default_mask = 7 | 8 | 256 | 512;
+    const unsigned default_mask = 7 | 8 | 16 | 256 | 512 | 1024;
 #else
     const unsigned default_mask = 0;
 #endif

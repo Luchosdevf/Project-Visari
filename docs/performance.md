@@ -1,5 +1,75 @@
 # Campaign and Botzone measurement notes
 
+## FP16 upload and WWS dispatch (base `b1f5708`)
+
+Warm campaign, launcher FXAA, isolated QA HDD0, temporary HDD1, same
+`build/bot-nav/spirv` seed, CPU sampling. `phase2-end` ABBA, 100 intervals
+each, one binary. A sets `PS3_RSX_VECTOR_FP16=0 PS3_RSX_DIRECT_TEXTURE_UPLOAD=0
+PS3_K3_GFX_LIFTS=783`; B uses defaults. All times in ms/interval.
+
+| Mode | RSX flips/s / low | Mean/p95/p99/max | Worker CPU/queue | Interpreter | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 9.334/7.26 | 107.13/126.02/134.20/141.29 | 658.05/49.13 | 62.70 | 83.42/63.97/20.07 | 3.46/18.42/1.57 | 19.66/25.7% | 1520 |
+| B | 9.889/7.74 | 101.12/119.24/124.51/132.32 | 618.35/48.00 | 37.25 | 77.89/59.05/19.85 | 3.43/17.89/1.47 | 19.45/26.7% | 1520 |
+
+Texture decode/upload 11.06 → 6.97, CPU decode 3.61 → 0.95, staging
+1.23 → 0.11. Staging payload 18.71–18.73 MiB, feedback 95.34 MiB,
+depth 25.69 MiB. Host presents 337 → 325. No lost events, major fault
+samples or ≥90 ms parks. Worst B included a 29.65 ms LightProbes link.
+These are headless flip intervals, not presentation FPS.
+
+### Screening and decision log
+
+* `vkcost` 01233210, 40 each: control, descriptor reuse, state dedup,
+  batched clears averaged 105.76/105.83/107.00/106.69. One major fault
+  sample in 0-0. Clears cut GPU command buffers from ~129 to 116 but
+  increased link wait. Keep all three opt-in.
+* `texmap-local/main` (12 each, watched ranges C0000000:D0000000 and
+  11600000:12000000): 2,603 distinct 512-byte addresses in the latter
+  trace including warmup. `texlimit` BAAB, 100 each, restricted MAIN
+  0xBA 512-byte textures to 256 LRU slots. Mean/p95/p99 107.91/126.62/133.13
+  → 107.31/126.65/131.84. 15 major fault samples in 02 and two in 11.
+  Staging 18.71 → 18.66 MiB but decode/upload 11.82 → 12.11. Removed.
+* `texfp` 00/10/11/11/10/00, 100 each (FP16, direct). Mean/p95/p99
+  106.39/128.17/134.62 → 104.71/123.45/132.43 → 104.13/121.43/128.18.
+  Decode/upload 12.06 → 8.84 → 7.10. Enable both. Swap bytes within
+  components without floating-point conversion. Keep the existing
+  fallback for unsupported layouts and texture dumps. CTest 4/4 including
+  2,560 pitched cases, eight Vulkan readbacks equal with direct off/on,
+  residency and scene fixtures and pinned SDK replay passed.
+* `texlift` 783/799/1807 then reversed, 100 each. Baseline, 01191700,
+  0104E880: 106.94/128.26/140.93, 104.53/122.99/129.03,
+  101.49/121.79/124.69. Retained 72 ms runnable delay in 783-5.
+  `liftmatch` 1807/1823/783 then reversed, 100 each. 783 → 1807 → 1823:
+  103.80/123.67/132.56 → 101.94/119.73/127.24 → 101.97/120.41/127.08.
+  Interpreter 62.44 → 51.08 → 37.22; total worker CPU 637.60 → 632.70
+  → 625.09. Select both for lower CPU. 33,792 differential leaf checks,
+  including 9 and 34 entries respectively; not whole-overlay equivalence.
+* `limit` 8/16/4/scene then reversed, 40 each. Report submits 46.39,
+  36.74 and 65.06; mean 100.23, 100.76 and 101.39. Retain eight:
+  sixteen slowed both pairs and worsened tails. Removed limit experiment.
+  Mapped direct scene composition (eight reports) reduced staging 18.98
+  → 15.46 MiB in run 3 but averaged 102.01 ms. Leave optional.
+  `phase2-check` (40, report watches plus verify modes) matched 6,164
+  queued publications without observed pending accesses, 16 Motion Blur
+  and 16 DoF states and ≥64 mapped scene frames. Keep guest publication.
+
+### Botzone
+
+`bot-texlift-watch` (60, mask 1823, `PPU_WWATCH=11800000`,
+`PPU_WWATCH_LEN=0x400000`, `PPU_WWATCH_MAX=2`,
+`PS3_FTRACE_MEMORY=11800000:11c00000`) reached deployment. 45/49
+non-SPU parks matched unique PPU 5DE04 continuation attempts. In the
+255.65 and 150.19 ms parks the attempts were only 2.63 and 3.80 ms
+before resume. Neither interval had a major fault; five samples elsewhere.
+`profiling/cpu_samples.py` now reports concurrent symbols for complete
+≥90 ms parks. Replay with matching ELF symbols found 166 and 53 samples
+in PPU fiber polling at 000C3864, concurrent with SPU arithmetic. Trace
+the producer of the polled values before changing scheduling.
+`bot-phase2-default` (60, no watches) deployed, 8.962 flips/s,
+111.58/129.00/166.56 ms, 6.00 low, 1,885 draws, no major faults or
+≥90 ms parks. One smoke run cannot establish a stall fix.
+
 ## FIFO producers with bounded reports (base `00443b4`)
 
 All series: warm FXAA campaign, isolated QA HDD0, temporary HDD1,

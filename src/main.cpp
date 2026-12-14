@@ -349,6 +349,9 @@ static void configure_k3_runtime()
     setenv("PS3_RSX_VECTOR_Z16", "1", 0);
     // Pack Z24S8 in double precision and convert complete ARGB rows directly.
     setenv("PS3_RSX_VECTOR_READBACK", "1", 0);
+    // Preserve FP16 bit patterns while decoding into Vulkan upload storage.
+    setenv("PS3_RSX_VECTOR_FP16", "1", 0);
+    setenv("PS3_RSX_DIRECT_TEXTURE_UPLOAD", "1", 0);
     // Warm campaign A/B: reuse staging, batch vertex fetches, verify cached
     // SPU images against their full contents. Each has a "0" reference path.
     setenv("PS3RECOMP_VK_REUSE_READBACK", "1", 0);
