@@ -35,6 +35,18 @@ int main(void)
 
     u32 color = vk_eng_color_target_create(NULL, RSX_BE_FMT_R8G8B8A8, 16, 16, NULL, 64);
     assert(color);
+    /* A report must also retire the other lane's earlier submission. */
+    const float blue[] = {0, 0, 1, 1};
+    for (u32 i = 0; i <= s_vk.eng_batch_limit; ++i)
+        vk_eng_clear_color(NULL, color, blue);
+    assert(s_vk_batch_count && s_vk_batch_lanes[s_vk_batch_lane ^ 1].batch_id);
+    const u64 before_report = s_vk_batch_id;
+    assert(!rsx_vulkan_backend_finish_reports());
+    assert(!s_vk_batch_count && s_vk_batch_completed == before_report);
+    assert(!s_vk_batch_lanes[0].batch_id && !s_vk_batch_lanes[1].batch_id);
+    vk_eng_readback(NULL, color, 0, 0, 16, 16, dst, 64);
+    for (unsigned j = 0; j < sizeof dst; ++j)
+        assert(dst[j] == (u8)(255 * blue[j % 4]));
     u32 prev = 0;
     assert(s_vk.join_feedback == !strcmp(getenv("PS3RECOMP_VK_BATCH_FEEDBACK"), "2"));
     if (s_vk.join_feedback) {

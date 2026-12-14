@@ -16,6 +16,7 @@ The final `.local/ps3recomp/` directory appears only after all steps succeed.
 | `patches/spu.patch` | SPURS, interpreter, lifter, DMA, overlays and coherency |
 | `patches/zzz-trace-gate.patch` | Group inactive interpreter diagnostics and test both dispatch paths |
 | `patches/zzzz-report-trace.patch` | Trace MAIN reports, watched scalar loads, RSX copies and guest readback rows; test report layout |
+| `patches/zzzzz-report-batch.patch` | Experimental bounded MAIN report grouping with explicit Vulkan completion |
 | `patches/video.patch` | GCM, RSX command processing, vertex/texture paths and Vulkan |
 | `patches/video_r32f.patch` | Publish scalar depth results to guest memory before label release |
 | `patches/visari-session.patch` | Revisioned font-library initialization, optional disc probes and GCM handler diagnostics |

@@ -35,8 +35,9 @@ for 50 policy translation units. Compilation does not imply every overlay is act
 
 `tools/lift_gfx.py` validates eleven job digests. The order defines the
 `PS3_K3_GFX_LIFTS` mask, evaluated in a constructor before `main`. A value of
-`0` uses the interpreter for that set. The Linux default `263` selects bits
-0, 1, 2 and 8. Signatures and registration data are generated from the local
+`0` uses the interpreter for that set. The Linux default `783` selects bits
+0, 1, 2, 3, 8 and 9. `263` restores the earlier set without 01031280 and
+01041100. Signatures and registration data are generated from the local
 image. The dispatcher must recognize the currently resident image, not just
 an address that was valid before a DMA.
 

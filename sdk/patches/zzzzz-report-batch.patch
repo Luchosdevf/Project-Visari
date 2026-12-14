@@ -1,0 +1,206 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -17,6 +17,7 @@
+ #else
+ static inline void rsx_vulkan_backend_flush_draws(void) {}
+ static inline void rsx_vulkan_backend_flush_method(uint32_t method) { (void)method; }
++static inline int rsx_vulkan_backend_finish_reports(void) { return 0; }
+ #endif
+ #include "cellGcmSys.h"
+ #include "../../runtime/ps3_log.h"
+@@ -1952,6 +1953,56 @@
+     return 1;
+ }
+ 
++/* Experimental BCUS98234 MAIN ZPASS slots only. A report never crosses
++ * a drain, FIFO control word, semaphore, transfer or unrelated report.
++ * Retire both Vulkan lanes before publishing any guest-visible byte. */
++typedef struct { u32 ea, get; } gcm_pending_report;
++typedef struct { gcm_pending_report entries[8]; u32 count; } gcm_report_batch;
++
++static void gcm_publish_main(u32 rea, u32 get, u32 type, u64 ts, u32 val)
++{
++    const uint64_t start = ps3_ft_memory_enabled() &&
++        ps3_ft_intersects(rea, 16) ? ps3_ft_now() : 0;
++    vm_write32(rea, (u32)(ts >> 32));
++    vm_write32(rea + 4u, (u32)ts);
++    vm_write32(rea + 8u, val);
++    vm_write32(rea + 12u, 0u);
++    if (start) ps3_ft_span(PS3_FT_REPORT_MAIN, type, rea, get, start, ps3_ft_now());
++}
++
++static int gcm_finish_reports(gcm_report_batch* batch)
++{
++    if (!batch->count) return 0;
++    if (rsx_vulkan_backend_finish_reports()) return -1;
++    for (u32 i = 0; i < batch->count; ++i) {
++        const gcm_pending_report r = batch->entries[i];
++        gcm_publish_main(r.ea, r.get, 1, gcm_report_timestamp(), 0xffff);
++    }
++    batch->count = 0;
++    return 0;
++}
++
++static int gcm_report_slot(u32 v)
++{
++    if (s_report_dma != 0xFEED0001u || (v >> 24) != 1 || (v & 15)) return 0;
++    const u32 off = v & 0xffffff;
++    if (!((off >= 0x2d000 && off < 0x32180) ||
++          (off >= 0x4b000 && off < 0x50290))) return 0;
++    return gcm_io2ea(off) == 0x11600000u + off;
++}
++
++static int gcm_report_can_continue(u32 w)
++{
++    if (w == 0x41800u) return 1;
++    if ((w >> 29) != 0 && (w >> 29) != 2) return 0;
++    if (w & 0x3e003u) return 0;
++    const u32 method = w & 0x1ffcu, count = (w >> 18) & 0x7ffu;
++    if (!count || method < 0x400) return 0;
++    const u32 last = method + ((w >> 29) ? 0 : (count-1)*4);
++    return last <= 0x1ffc && !(method <= 0x1800 && last >= 0x1800) &&
++           !(method <= 0x1d74 && last >= 0x1d70);
++}
++
+ static void gcm_rsx_process_fifo_unlocked(void)
+ {
+     { static unsigned _n = 0; static unsigned long long _t0 = 0;
+@@ -2112,6 +2163,13 @@
+         if (custom) fprintf(stderr, "[cellGcmSys] custom FIFO packet consumer active\n");
+     }
+     u32 fast_packets = 0, fast_words = 0, custom_packets = 0, custom_words = 0, direct_words = 0;
++    gcm_report_batch pending;
++    pending.count = 0;
++    static int report_mode = -1;
++    if (report_mode < 0) {
++        const char* option = getenv("PS3_K3_REPORT_BATCH");
++        report_mode = option && !strcmp(option, "1");
++    }
+     while (s_fifo_getoff != put && budget-- > 0) {
+         const uint64_t header_start = profile && !(++header_sample & 63u) ? ps3_ft_now() : 0;
+         u32 ea = gcm_io2ea(s_fifo_getoff);
+@@ -2141,6 +2199,7 @@
+             break;
+         }
+         u32 w = vm_read32(ea);
++        if (pending.count && !gcm_report_can_continue(w) && gcm_finish_reports(&pending)) return;
+         /* Only remember offsets BELOW put -- those are positions in the
+          * ring the title is writing. A park in another region is where the
+          * walker gave up, not how far it got through the ring. */
+@@ -2648,6 +2707,21 @@
+                     rsx_vulkan_backend_flush_method(mfull);
+                     cellGcmSetFlipCommand(vm_read32(dea) & 7u);
+                 } else if (subch == 0 || (subch == 1 && !s1_2d)) {
++                    if (report_mode && custom && w == 0x41800u && rsx_draw_engine_enabled()) {
++                        const u32 arg = vm_read32(dea);
++                        if (gcm_report_slot(arg)) {
++                            rsx_process_method(&s_state, m, arg);
++                            const u32 dst = 0x11600000u + (arg & 0xffffff);
++                            if (ps3_ft_memory_enabled() && ps3_ft_intersects(dst, 16)) {
++                                const uint64_t now = ps3_ft_now();
++                                ps3_ft_span(PS3_FT_REPORT_QUEUED, 1, dst, s_fifo_getoff, now, now);
++                            }
++                            pending.entries[pending.count++] = (gcm_pending_report){dst, s_fifo_getoff};
++                            if (pending.count == 8 && gcm_finish_reports(&pending)) return;
++                            continue;
++                        }
++                    }
++                    if (pending.count && gcm_finish_reports(&pending)) return;
+                     if (m == 0x50u || m == 0x104u || m == 0x1800u ||
+                         m == 0x1D70u || m == 0x1D74u)
+                         rsx_vulkan_backend_flush_method(mfull);
+@@ -2679,14 +2753,7 @@
+                             /* CellGcmReportData, big-endian: u64 timer, u32 value, u32 padding. */
+                             const u32 rea = gcm_io2ea(off);
+                             if (rea) {
+-                                const uint64_t start = ps3_ft_memory_enabled() &&
+-                                    ps3_ft_intersects(rea, 16) ? ps3_ft_now() : 0;
+-                                vm_write32(rea, (u32)(ts >> 32));
+-                                vm_write32(rea + 4u, (u32)ts);
+-                                vm_write32(rea + 8u, val);
+-                                vm_write32(rea + 12u, 0u);
+-                                if (start) ps3_ft_span(PS3_FT_REPORT_MAIN, v >> 24, rea,
+-                                                       s_fifo_getoff, start, ps3_ft_now());
++                                gcm_publish_main(rea, s_fifo_getoff, v >> 24, ts, val);
+                             } else { static int un = 0; if (PS3_LOG_FIRST(un, 4)) printf("[GET_REPORT] main-memory offset 0x%X is not IO-mapped%c", off, 10); }
+                         } else if (idx < CELL_GCM_MAX_REPORT_COUNT) {
+                             s_report_data[idx].timestamp = ts;
+@@ -2705,6 +2772,7 @@
+         s_fifo_getoff += 4;                    /* unknown word: skip */
+     }
+ 
++    if (pending.count && gcm_finish_reports(&pending)) return;
+     if (profile && fast_packets) {
+         const uint64_t now = ps3_ft_now();
+         ps3_ft_span(PS3_FT_RSX_STAGE, fast_packets, RSX_PROFILE_FIFO_FAST_PACKET,
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -813,6 +813,11 @@
+     vk_flush_draws();
+ }
+ 
++int rsx_vulkan_backend_finish_reports(void)
++{
++    return vk_flush_draws_at(0x80001800u);
++}
++
+ void rsx_vulkan_backend_flush_method(u32 method)
+ {
+     /* Encode the FIFO method in the existing submit/fence pair. No extra
+--- a/libs/video/rsx_vulkan_backend.h
++++ b/libs/video/rsx_vulkan_backend.h
+@@ -101,6 +101,7 @@
+ /* Complete queued draws before the FIFO walker publishes guest-visible state. */
+ void rsx_vulkan_backend_flush_draws(void);
+ void rsx_vulkan_backend_flush_method(u32 method);
++int rsx_vulkan_backend_finish_reports(void);
+ 
+ /* Centre pixel of the last frame a present copied out, as 0xFFRRGGBB, or 0
+  * before the first. Unlike _readback_center(), which on the draw engine path
+--- a/libs/video/tests/test_gcm_flip_stream.c
++++ b/libs/video/tests/test_gcm_flip_stream.c
+@@ -342,6 +342,34 @@
+           !vm_read32(report_ea + 28) && vm_base[report_ea-1] == 0xa5 &&
+           vm_base[report_ea+32] == 0xa5 && s_fifo_getoff == linear + sizeof commands,
+           "MAIN reports preserve timestamps, type, padding and adjacent bytes");
++    check(!gcm_report_can_continue(GCM_FLIP_MARKER) &&
++          !gcm_report_can_continue(0x20000000 | linear) &&
++          !gcm_report_can_continue(0x40000 | 0x6c) &&
++          !gcm_report_can_continue(0x80000 | 0x1d6c) &&
++          !gcm_report_can_continue(0x40000 | 0x1a8) &&
++          !gcm_report_can_continue(0x40000 | 0x230c) &&
++          gcm_report_can_continue(0x40000 | 0x1808),
++          "report batch stops before control, sync, context and transfer packets");
++    const u16 old_page = s_ea_address_table[0];
++    s_ea_address_table[0] = 0x116;
++    check(gcm_report_slot(0x0102d000) && gcm_report_slot(0x01050280) &&
++          !gcm_report_slot(0x01014100) && !gcm_report_slot(0x01032280) &&
++          !gcm_report_slot(0x01050290) && !gcm_report_slot(0x0202d000) &&
++          !gcm_report_slot(0x0102d001), "geometry whitelist excludes clocks, types and misalignment");
++    s_ea_address_table[0] = old_page;
++    check(!gcm_report_slot(0x0102d000), "unrecognized mappings use the reference path");
++    gcm_report_batch batch = {0};
++    for (u32 i = 0; i < 8; ++i)
++        batch.entries[batch.count++] = (gcm_pending_report){report_ea + i*16, linear};
++    int ordered = !gcm_finish_reports(&batch) && !batch.count;
++    u64 previous = t1;
++    for (u32 i = 0; i < 8; ++i) {
++        const u32 dst = report_ea + i*16;
++        const u64 ts = ((u64)vm_read32(dst) << 32) | vm_read32(dst+4);
++        ordered &= ts > previous && vm_read32(dst+8) == 0xffff && !vm_read32(dst+12);
++        previous = ts;
++    }
++    check(ordered, "full report batch publishes monotonic big-endian records");
+     printf("[gcm_flip_stream] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
+     free(vm_base);
+     return fails ? 1 : 0;
+--- a/include/ps3emu/ps3_ftrace.h
++++ b/include/ps3emu/ps3_ftrace.h
+@@ -85,6 +85,7 @@
+     PS3_FT_WATCH_READ = 42, /* PPU_RWATCH scalar access: who = guest LR, a = EA, b = width */
+     PS3_FT_RANGE_COLOR = 43, /* Guest row write: who = format, a = EA, b = bytes */
+     PS3_FT_RANGE_DEPTH = 44, /* Guest row write: who = bytes per pixel, a = EA, b = bytes */
++    PS3_FT_REPORT_QUEUED = 45, /* who = report type, a = EA, b = FIFO offset */
+ };
+ 
+ enum ps3_ft_spu_async_stage {

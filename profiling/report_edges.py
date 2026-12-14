@@ -16,7 +16,7 @@ def analyze(root, frames):
             raise ValueError("incomplete trace")
         for line in trace:
             if not line.startswith(("8 ", "34 ", "35 ", "36 ", "37 ", "38 ", "39 ",
-                                    "41 ", "42 ", "43 ", "44 ")):
+                                    "41 ", "42 ", "43 ", "44 ", "45 ")):
                 continue
             kind, who, a, b, lo, hi = line.split()
             if kind == "8":
@@ -36,12 +36,22 @@ def analyze(root, frames):
     counts, versions, readers = Counter(), {}, Counter()
     delays = defaultdict(list)
     first = set()
+    pending, latency = [], []
+    hazards = Counter()
     labels = {34: "DMA GET", 35: "DMA PUT", 36: "texture", 37: "copy source",
               38: "atomic", 39: "PPU store", 42: "scalar read", 43: "color", 44: "depth"}
     for lo, hi, kind, who, ea, b in sorted(rows):
         if not start <= lo < end:
             continue
+        if kind == 45:
+            pending.append((ea, b, who, lo))
+            continue
         if kind == 41:
+            if pending:
+                dst, get, report_type, issued = pending.pop(0)
+                if (ea, b, who) != (dst, get, report_type):
+                    raise ValueError("publication does not match queued report")
+                latency.append(hi - issued)
             counts["reports", who] += 1
             versions[ea] = hi
             continue
@@ -50,6 +60,9 @@ def analyze(root, frames):
         if kind == 37:
             ranges = [("copy source", who, b), ("copy destination", ea, b)]
         for label, addr, width in ranges:
+            for dst, _, _, _ in pending:
+                if dst < addr + width and addr < dst + 16:
+                    hazards[label] += 1
             # A watched range can start inside a report or span many slots.
             i = bisect_left(slots, addr - 15)
             while i < len(slots) and slots[i] < addr + width:
@@ -67,6 +80,11 @@ def analyze(root, frames):
                     delays[label].append(lo - versions[slot])
                     readers[label, hex(who), addr - slot, width] += 1
     print("Counts:", dict(counts))
+    if pending:
+        raise ValueError("unpublished reports at flip boundary")
+    if latency:
+        print("Ordered queued reports:", len(latency), "median/max us:",
+              round(median(latency), 2), round(max(latency), 2), "pending overlaps:", dict(hazards))
     for label, times in delays.items():
         print(label, "first overlap per publication (us):", len(times),
               "during write", sum(t < 0 for t in times),

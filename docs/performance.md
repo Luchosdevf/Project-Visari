@@ -1,5 +1,86 @@
 # Campaign and Botzone measurement notes
 
+## Native WWS consumers and bounded reports (base `3078a69`)
+
+Same isolated FXAA campaign as below. `phase-final` ABBA, 100 intervals
+each, same ELF. A restores both previous settings (`PS3_K3_GFX_LIFTS=263
+PS3RECOMP_VK_BATCH_FEEDBACK=0`); B has no overrides. This measures the
+combined default, not the contribution of any one feature. Report grouping
+was **off**. The independent trials follow. Timing units: ms/interval.
+
+| Mode | Flips/s / low | Mean/p95/p99/max | Interpreter CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 8.350/6.55 | 119.76/141.53/146.73/157.10 | 97.35 | 700.73/57.54 | 96.38/69.80/20.38 | 20.46/24.9% | 1520 | 7.45/26.56/1.66 |
+| B | 8.963/7.03 | 111.57/132.57/137.56/144.29 | 67.00 | 662.17/50.46 | 91.81/68.51/16.27 | 20.48/26.2% | 1523 | 6.35/23.14/1.65 |
+
+Feedback 95.34 and depth 25.69 MiB each, staging 18.70 → 18.73 MiB.
+310 → 329 host presents, no lost samples, major faults or ≥90 ms parks.
+The slowest B interval included a 38.71 ms LightProbes link. These are
+headless RSX flips, not interactive FPS.
+
+`select` 0123443210, 40 each, feedback enabled. Mean times: baseline
+114.86, direct transform stream 115.39, resident mesh 118.84 (despite
+~8 MiB reuse), mask 775 113.01, mask 271 111.66. Leave transform and mesh
+opt-in. `lift-main` order 271/775/263/263/775/271 at 100 each:
+
+| Mask | Added vs 263 | Interpreter CPU | Mean/p95/p99/max | Flips/s / low |
+| --- | --- | --- | --- | --- |
+| 263 | none | 97.46 | 117.05/137.98/145.45/157.62 | 8.544/6.44 |
+| 271 | 01031280 | 82.22 | 111.80/131.34/138.10/139.27 | 8.945/7.19 |
+| 775 | 01041100 | 82.19 | 116.05/136.76/144.46/153.73 | 8.617/6.64 |
+
+Kept 775's 165.44 ms runnable delay outlier. `lift-both` ABBA at 100
+each, 271 → 783: interpreter 82.63 → 66.55, worker CPU 693.66 → 665.90,
+mean/p95/p99 113.37/133.20/138.52 → 111.51/128.46/132.09,
+8.821 → 8.968 flips/s. Enable both existing verified native lifts.
+33,792 differential leaf checks across 1,056 entries, including 26
+01031280 and 37 01041100 entries. This is not full image equivalence.
+
+### Optional `PS3_K3_REPORT_BATCH=1`
+
+Hold at most eight mapped, aligned, type-1 MAIN geometry reports from
+single 0x41800 packets. Wait for both Vulkan lanes before publication.
+Exclude observed PPU clock slots, unrelated contexts, semaphore, control,
+transfer and drain boundaries. The conservative ZPASS value is unchanged.
+Timestamps are generated at retirement, not at issue. Range selection
+does not rule out other readers, so keep this experiment off by default.
+
+`repq-check0/1`, 40 watched intervals: 7,925 reports each; order varied
+even between independent reference runs. Compare each queued event to
+publication within the same run instead. `repq-order` (263) and
+`repq-final-order` (783), 100 each with the `rep-full` watches: 19,565
+queued of 23,929 reports each, FIFO offsets, types and destinations in
+order, no observed pending overlaps. Median/max latency 61.86/790.66
+and 63.15/1493.94 µs. Earliest observed DMA reads after publication
+72.10 and 57.60 ms. No claim for unobserved memory accesses.
+
+`repq-long` ABBA and `repq-reverse` BAAB, mask 263, 100 per run, pooled
+400 per mode. Report submits fell from ~219 to ~50 per interval. Two
+major fault samples in reverse-11. `repq-native` BAAB with 783, 100 each.
+
+| Mask / batch | Mean/p95/p99/max | Flips/s / low | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU / draws |
+| --- | --- | --- | --- | --- | --- |
+| 263 / 0 | 117.28/139.41/145.22/151.35 | 8.527/6.74 | 91.22/67.74/22.55 | 6.22/23.34/1.61 | 20.29/1521 |
+| 263 / 1 | 113.18/137.19/147.39/167.96 | 8.836/6.43 | 79.33/60.45/30.85 | 3.40/18.00/1.55 | 19.33/1519 |
+| 783 / 0 | 113.67/134.84/142.09/143.79 | 8.797/6.99 | 93.05/69.30/17.23 | 6.37/23.43/1.67 | 20.64/1521 |
+| 783 / 1 | 107.57/124.60/129.59/137.07 | 9.296/7.40 | 81.42/61.99/22.88 | 3.42/18.46/1.56 | 19.71/1520 |
+
+Grouping increased link waits in both configurations and hurt 263's
+tail. `rbot` six Botzone smoke captures (60 each; 263/0, 783/0, 783/1,
+then reversed) all reached deployment. Different objectives, positions
+and 944–1761 draws per interval preclude pooling. Worst intervals
+354–822 ms, each with a long unidentified FIFO producer. Four major
+fault samples in run 0 and one in run 2. Investigate those writers.
+
+Clean SDK patch replay, CTest 3/3, FIFO fixture under ASan and six
+Vulkan residency variants including two-lane retirement passed. With
+ASan on the Vulkan TU, LeakSanitizer reported a 128-byte allocation
+in an unloaded module; all six passed with loader and RADV kept loaded.
+This does not explain the earlier interactive allocator abort.
+`phase-grid` (12, verify only) matched 16 Motion Blur and 16 DoF states
+and ≥32 mapped direct scene frames. Preserve CPU publication until the
+remaining producer, reader and aliasing gaps are resolved.
+
 ## Vulkan feedback and report inventory (base `8e37a72`)
 
 Warm isolated FXAA campaign, `--launcher-aa --qa .local/qa --prime
