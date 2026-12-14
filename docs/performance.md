@@ -1,5 +1,33 @@
 # Campaign and Botzone measurement notes
 
+## Skinning conversions (base `160d992`)
+
+Linux `PS3_K3_SKIN_CONVERT=0` keeps the original SIMD loop. With native
+geometry enabled, 5868 now uses RTZ signed/unsigned conversions and a
+saturating Q31 conversion. No changes to job selection or publication.
+Discarded a separate broadcast specialization: 53F8 improved but 5868
+slowed (roughly 34 → 37 µs). Conversion-only 5868 replay on eight private
+states, 200 timed calls per state, ABBA twice: 34.23 → 28.17 µs. All
+GPR/LS bytes matched. `tests/test_blurs.py k3_wws_skinning` passed 3M
+conversion lane checks and 2,048 full state checks; CTest 3/3.
+
+Warm isolated FXAA campaign with CPU samples. `skinq-a1/b2/b3/a4`
+(40 each): 8.306 → 8.400 flips/s, 120.40/140.23/147.31 →
+119.05/138.47/140.54 ms, low 6.79 → 7.12. Skinning CPU 23.15 → 21.79 ms.
+First pair mean was 0.33 ms slower. `skinfull-b1/a2/a3/b4` reversed
+the order with 100 intervals each. Results below include both pairs.
+
+| Mode | Flips/s / low | Mean/p95/p99/max ms | Skinning calls / CPU ms per frame | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 8.128/6.02 | 123.04/147.16/161.59/166.57 | 42,517 / 34.60 | 747.55/52.57 | 95.66/69.70/24.26 | 20.26/24.9% | 1521 | 7.17/25.92/1.54 |
+| B | 8.197/6.36 | 122.00/147.97/154.01/159.90 | 42,514 / 32.68 | 727.82/50.13 | 95.58/69.97/23.52 | 20.17/25.0% | 1522 | 7.19/25.80/1.54 |
+| `skin-default` (100) | 8.111/6.41 | 123.29/149.05/155.84/156.00 | 21,260 / 31.92 | 727.65/47.52 | 94.01/68.83/25.69 | 20.04/24.6% | 1519 | 7.04/25.50/1.49 |
+
+Skinning CPU fell in every pair and without the override. The small
+end-to-end difference is less consistent; p95 rose in the long comparison.
+No trace drops, major fault samples or ≥90 ms parks. Transfer bytes
+unavailable. Next examine byte permutations in WWS 01104A00.
+
 ## Geometry queue and wake screening (base `d55e5c4`)
 
 `profiling/geometry_dependency.py` now intersects the pre-PB and queued

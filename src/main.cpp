@@ -334,6 +334,7 @@ static void configure_k3_runtime()
 #ifdef __linux__
     setenv("PS3_SPU_MFC_LOCAL", "1", 0);
     setenv("PS3_K3_GEOMETRY_KERNEL", "1", 0);
+    setenv("PS3_K3_SKIN_CONVERT", "1", 0);
     setenv("PS3_K3_DOF_KERNEL", "3", 0);
     setenv("PS3_K3_DOF_BATCH", "1", 0);
     setenv("PS3_K3_DOF_OFFSETS", "1", 0);

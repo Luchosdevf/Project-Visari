@@ -17,6 +17,16 @@ static inline unsigned post_enter_rtz(void)
 enum post_op { POST_ADD, POST_SUB, POST_MUL, POST_MADD };
 
 #ifdef __AVX2__
+static inline int skin_convert_enabled(void)
+{
+    static SPU_THREAD_LOCAL int enabled = -1;
+    if (enabled < 0) {
+        const char* opt = getenv("PS3_K3_SKIN_CONVERT");
+        enabled = opt && !strcmp(opt, "1");
+    }
+    return enabled;
+}
+
 static inline int post_convert_enabled(void)
 {
     static SPU_THREAD_LOCAL int enabled = -1;
@@ -38,6 +48,29 @@ static inline __m128i post_uint(__m128i x, int shift)
     const __m128i scale = _mm_add_epi32(_mm_set1_epi32(shift << 23),
                                          _mm_slli_epi32(high,23));
     return _mm_max_epi32(_mm_sub_epi32(bits,scale),_mm_setzero_si128());
+}
+
+/* CSFLT 155, only inside the RTZ scope. Keep the conversion between
+ * MXCSR changes, even if its input is loop invariant. */
+static inline __m128i post_sint(__m128i x)
+{
+    __m128i bits;
+    __asm__ volatile("vcvtdq2ps %1, %0" : "=x"(bits) : "x"(x));
+    return bits;
+}
+
+/* CFLTS 142: truncate x * 2^31. Clamp the magnitude to one before
+ * raising the exponent, including SPU exponent 255. Exponent-zero
+ * inputs remain below one. CVTT returns INT_MIN at both boundaries;
+ * only positive saturation needs that sentinel inverted. */
+static inline __m128i post_q31(__m128i x)
+{
+    const __m128i sign = _mm_set1_epi32(INT32_MIN);
+    const __m128i mag = _mm_min_epi32(_mm_andnot_si128(sign, x), _mm_set1_epi32(0x3f800000));
+    const __m128i scaled = _mm_or_si128(_mm_and_si128(sign, x),
+                                         _mm_add_epi32(mag, _mm_set1_epi32(31 << 23)));
+    return _mm_xor_si128(_mm_cvttps_epi32(_mm_castsi128_ps(scaled)),
+                         _mm_cmpgt_epi32(x, _mm_set1_epi32(0x3f7fffff)));
 }
 
 static inline __m128i post_recip_est(__m128i x)

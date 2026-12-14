@@ -186,6 +186,12 @@ def emit(source, pc, masks=None, convert=False):
             expr = f"_mm_alignr_epi8({a}, {a}, {b})"
         elif op in ("fa", "fs", "fm", "fma"):
             expr = f"post_{op}({args})"
+        elif convert and pc == "5868" and op == "csflt" and b == "155":
+            expr = f"post_sint({a})"
+        elif convert and pc == "5868" and op == "cflts" and b == "142":
+            expr = f"post_q31({a})"
+        elif convert and pc == "5868" and op == "cuflt" and b == "155":
+            expr = f"post_uint({a}, 0)"
         elif convert and op == "cuflt" and b in ("147", "151"):
             expr = f"post_uint({a}, {155-int(b)})"
         elif convert and op == "frest":
@@ -241,7 +247,7 @@ def emit(source, pc, masks=None, convert=False):
 
 def generate(code, job):
     for pc in LOOPS[job]:
-        if (job, pc) in {("motion_blur","5258"), ("motion_blur","5700"),
+        if (job, pc) in {("k3_wws_skinning","5868"), ("motion_blur","5258"), ("motion_blur","5700"),
                           ("depth_of_field","5668"), ("depth_of_field","5830")}:
             yield "#ifdef __AVX2__"
             yield from emit(code, pc, convert=True)
@@ -250,7 +256,8 @@ def generate(code, job):
                 yield line
                 if line.startswith("static void up_"):
                     yield "#ifdef __AVX2__"
-                    yield f"    if (post_convert_enabled()) {{ converted_{pc}(regs,ls); return; }}"
+                    enabled = "skin_convert_enabled" if job == "k3_wws_skinning" else "post_convert_enabled"
+                    yield f"    if ({enabled}()) {{ converted_{pc}(regs,ls); return; }}"
                     yield "#endif"
         else:
             yield from emit(code, pc)

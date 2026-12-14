@@ -43,7 +43,24 @@ static unsigned rnd(void) {
 }
 static void check_fp(void) {
     const unsigned saved = post_enter_rtz();
-#ifdef K3_POST_5A60
+#ifdef TEST_SKIN_CONVERT
+    const uint32_t edges[] = {
+        0, 0x80000000, 0x007fffff, 0x807fffff, 0x3f7fffff, 0x3f800000,
+        0xbf7fffff, 0xbf800000, 0x7f800000, 0x7fffffff, 0xff800000, 0xffffffff,
+        0x2fffffff, 0x30000000, 0xafffffff, 0xb0000000
+    };
+    for (unsigned n = 0; n < 250000; ++n) {
+        u128 a;
+        for (unsigned i = 0; i < 4; ++i)
+            a._u32[i] = n < 4 ? edges[4*n+i] : rnd();
+        __m128i x = spu__x8_ld(a);
+        assert(_mm_movemask_epi8(_mm_cmpeq_epi32(post_q31(x), spu__x8_ld(spu_cflts(a,142)))) == 65535);
+        assert(_mm_movemask_epi8(_mm_cmpeq_epi32(post_sint(x), spu__x8_ld(spu_csflt(a,155)))) == 65535);
+        assert(_mm_movemask_epi8(_mm_cmpeq_epi32(post_uint(x,0), spu__x8_ld(spu_cuflt(a,155)))) == 65535);
+    }
+    _mm_setcsr(saved);
+    puts("3000000 Skinning conversion lane comparisons passed");
+#elif defined(K3_POST_5A60)
     static const uint32_t edges[] = {
         0, 0x80000000, 0x007fffff, 0x807fffff, 0x4effffff, 0x4f000000,
         0xceffffff, 0xcf000000, 0x7f800000, 0x7fffffff, 0xff800000, 0xffffffff
@@ -200,6 +217,9 @@ for name, (counter, loops) in cases.items():
     if name == "k3_wws_01181e80":
         code = "#define K3_POST_81E80\n" + code
     calls = ["check_fp();"] if name in ("motion_blur", "k3_wws_01184580", "k3_wws_01181e80") else []
+    if name == "k3_wws_skinning":
+        code = "#define TEST_SKIN_CONVERT\n" + code
+        calls = ['setenv("PS3_K3_SKIN_CONVERT", "1", 1);', "check_fp();"]
     for pc, step in loops.items():
         function = f"{folder.name}_spu_func_0000{pc}"
         start = source.index(f"void {function}(")
