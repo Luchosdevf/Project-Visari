@@ -1,5 +1,42 @@
 # Campaign and Botzone measurement notes
 
+## WWS 011CC280 SIMD (base `d2cf6a6`)
+
+Reuse the geometry byte moves and integer FI interpolation in 011CC280
+(`4376BE02`), keeping 01104A00 and Skinning enabled. The verified lift
+contains 560 variable rotates and 77 FI operations. `-DK3_GFX_CC280=OFF`
+is A; ON is B. Rebuilt between modes, warm isolated FXAA campaign with
+CPU sampling, same populated shader seed, temporary HDD1. The preliminary
+`ccbyte-a1/b2/b3/a4` runs (40 each, 400 calls/run) reduced job CPU
+10.00 → 9.03 ms/frame but not mean/p95/p99: 121.08/141.64/147.93 →
+121.34/143.78/148.52 ms, 8.259 → 8.241 flips/s, low 6.76 → 6.73.
+Retained b2 with 30.16 ms fence waits and 87.03 ms worker queue.
+
+`cclong-b1/a2/a3/b4` reversed order, 100 intervals and 1,000 calls/run.
+`cc280-default` cleared the CMake override. Times in ms per interval.
+
+| Mode | Flips/s / low | Mean/p95/p99/max | Job CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws/presents total | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 8.013/5.85 | 124.80/154.07/159.07/178.25 | 11.58 | 757.90/54.01 | 96.49/70.77/25.32 | 20.30/24.5% | 1519/310 | 7.19/25.84/1.58 |
+| B | 8.244/6.18 | 121.30/150.17/159.23/163.97 | 10.07 | 717.20/55.25 | 94.50/68.40/23.69 | 20.17/25.0% | 1520/316 | 7.28/26.02/1.55 |
+| Default | 8.446/6.67 | 118.40/146.27/149.14/149.99 | 10.07 | 706.42/44.36 | 93.30/67.92/22.08 | 20.17/25.6% | 1521/157 | 7.11/25.71/1.53 |
+
+Draws are per interval; presents are totals. Matched geometry parks:
+217/236 A, 192/204 B, 100/105 default. The longest A interval included
+a 57.21 ms Skinning park. No dropped traces, major fault samples or
+≥90 ms parks. Transfer bytes unavailable. Job CPU fell in all four
+pairs. Whole-frame gains varied; long-run p99 was essentially flat,
+and worker queue and fence time rose slightly. Enabled for native 5600G
+geometry builds on the strength of the repeatable local reduction.
+
+Regenerated and verified the pre-hook digest. CTest 3/3. The leaf
+differential harness now uses the overrides for both geometry overlays:
+30,624 comparisons across 957 entries, including 33 entries in 011CC280.
+A separate local check matched 1M vectors for FI, ROTQBY, SHLQBY and
+ROTQMBY against the SDK helpers, exercising every low-byte shift input.
+The branching 5CB8 routine remains outside leaf coverage; further work
+there needs state comparisons across its calls and returns.
+
 ## Geometry byte moves (base `2d39b49`)
 
 With Skinning conversions active, enable the existing geometry SIMD

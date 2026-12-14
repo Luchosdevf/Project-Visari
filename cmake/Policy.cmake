@@ -43,6 +43,11 @@ if(K3_ZEN3_POST)
 endif()
 option(K3_ZEN3_GEOMETRY "Zen 3 SIMD for LightProbes and Skinning" ${K3_NATIVE_5600G})
 if(K3_ZEN3_GEOMETRY)
+    option(K3_GFX_CC280 "Use SIMD byte moves and FI in WWS 011CC280" ${K3_NATIVE_5600G})
+    if(K3_GFX_CC280)
+        set_property(SOURCE "${SPU_DIR}/k3_wws_011cc280/spu_recomp.c" APPEND PROPERTY
+                     COMPILE_DEFINITIONS K3_GFX_CC280)
+    endif()
     option(K3_GFX_BYTES "Use SIMD byte moves in WWS 01104A00" ${K3_NATIVE_5600G})
     if(K3_GFX_BYTES)
         set_property(SOURCE "${SPU_DIR}/k3_wws_01104a00/spu_recomp.c" APPEND PROPERTY

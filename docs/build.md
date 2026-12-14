@@ -72,7 +72,9 @@ The default build uses SSE4.1 in SPU translation units. On a native Ryzen 5
 5600G build, CMake also selects Zen 3 for certain post-processing and geometry
 jobs. With geometry tuning enabled, `-DK3_ZEN3_PB=OFF` restores the
 reference compiler flags for the PB.Geometry producer alone. Use
-`-DK3_GFX_BYTES=OFF` to disable SIMD byte moves for WWS 01104A00, or
+`-DK3_GFX_BYTES=OFF` to disable SIMD byte moves for WWS 01104A00,
+`-DK3_GFX_CC280=OFF` for the original byte moves and interpolation
+in WWS 011CC280, or
 `PS3_K3_SKIN_CONVERT=0` at runtime for the reference Skinning conversions.
 Disable both `-DK3_ZEN3_POST=OFF` and `-DK3_ZEN3_GEOMETRY=OFF` for the
 non-Zen-specific path. Do not transfer a `-march=znver3` binary to an

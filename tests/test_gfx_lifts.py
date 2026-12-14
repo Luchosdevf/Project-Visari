@@ -21,12 +21,12 @@ extra_wws = [(offset, end, None) for name, offset, base, end in JOBS
             if name in {"k3_wws_01164a80", "k3_wws_01166900", "k3_wws_0116ba80",
                         "k3_wws_0117eb00", "k3_wws_01181e80", "k3_wws_01188280",
                         "k3_wws_01204800"}]
+simd_jobs = {"k3_wws_01104a00", "k3_wws_011cc280"}
+simd_source = ['#include "fi_vector.h"', '#include "geometry_simd.h"']
 for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
     name = f"k3_wws_{offset+0x10000:08x}"
     text = (port / "generated/policy" / name / "spu_recomp.c").read_text()
-    if name == "k3_wws_01104a00":
-        # Apply the geometry overrides to this lift only, after the interpreter.
-        source.extend(['#include "fi_vector.h"', '#include "geometry_simd.h"'])
+    output = simd_source if name in simd_jobs else source
     for addr, body in re.findall(r"void \w+_func_([0-9A-F]+)\(spu_context\* ctx\) \{\n(.*?)\n\}", text, re.S):
         if not body.strip().endswith("SPU_RET(ctx);") or re.search(
                 "goto|if |wrch|rdch|drain_call|trampoline|loc_|stop|rchcnt|indirect|k3_post_trace", body):
@@ -38,10 +38,11 @@ for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
         if not size:
             continue
         func = f"leaf{len(cases)}"
-        source.append(f"static void {func}(spu_context* ctx) {{\n{body}\n}}")
+        output.append(f"static void {func}(spu_context* ctx) {{\n{body}\n}}")
         cases.append(f'{{{func}, "{name}", {pc}, {size}, {{{",".join(map(str,raw[:size]))}}}}}')
-    if name == "k3_wws_01104a00":
-        source.extend(f"#undef spu_{op}" for op in ("rotqby", "shlqby", "rotqmby", "mpya", "fi"))
+# Apply the geometry overrides once, after the interpreter and other leaves.
+source.extend(simd_source)
+source.extend(f"#undef spu_{op}" for op in ("rotqby", "shlqby", "rotqmby", "mpya", "fi"))
 
 source.append("""
 static const struct {
