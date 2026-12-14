@@ -1,5 +1,47 @@
 # Campaign and Botzone measurement notes
 
+## Geometry queue and wake screening (base `d55e5c4`)
+
+`profiling/geometry_dependency.py` now intersects the pre-PB and queued
+windows with measured bodies on the eventual producer and claimant.
+It separates the PUT span from subsequent wake latency. All-worker
+overlap is concurrent worker time, not additional frame time. Reject
+overlapping bodies on one worker rather than double-counting. Uncovered
+time may include uninstrumented work, scheduling or synchronization.
+
+Warm isolated campaign, launcher FXAA, CPU sampling, same cache seed and
+temporary HDD1. A = current defaults; B = one trial. Each short row pools
+80 intervals per mode (40 per capture; p99 is max); `geomlong` pools 200
+per mode. Prefixes below use `-a1/-b2/-b3/-a4` or `-b1/-a2/-a3/-b4`.
+
+| Series / order | Flips/s A → B | Mean/p95/p99 ms A → B | Low A → B | Worker CPU A → B ms | Link A → B ms |
+| --- | --- | --- | --- | --- | --- |
+| wwsmgr ABBA | 8.421 → 8.260 | 118.75/138.41/143.28 → 121.07/138.38/142.02 | 6.98 → 7.04 | 702.35 → 712.92 | 26.19 → 28.19 |
+| geomwake BAAB | 8.024 → 8.128 | 124.62/145.89/150.00 → 123.04/142.45/150.87 | 6.67 → 6.63 | 757.47 → 728.61 | 28.02 → 27.22 |
+| geomlong ABBA | 7.995 → 7.953 | 125.08/149.94/157.83 → 125.74/153.42/159.35 | 6.07 → 6.20 | 740.49 → 742.97 | 26.94 → 26.67 |
+| wws120 ABBA | 8.368 → 8.297 | 119.50/137.74/145.29 → 120.53/138.50/151.38 | 6.88 → 6.61 | 717.39 → 719.58 | 28.16 → 26.57 |
+| fxeb BAAB | 8.419 → 8.277 | 118.77/135.71/144.53 → 120.81/139.17/152.48 | 6.92 → 6.56 | 703.69 → 726.56 | 26.53 → 26.83 |
+
+Removed all four candidates. Zen 3 targeting of `pm_wwsjob`, `01204800`
+and `0117EB00` failed to improve whole frames. The last reduced job CPU
+12.35 → 9.70 ms but lost both pairs, as in the earlier MLAA trial.
+The targeted wake signalled only a matching parked EA after a successful
+geometry PUT. In `geomlong`, wake fell 2.24 → 0.09 ms, but geometry parks
+rose 233 → 264 (214 → 245 matched) and matched queue time rose 5.86 →
+7.09 ms. Maximum 168.29 → 163.20 ms. FIFO wall/CPU 95.25/70.04 →
+95.57/70.09, submit/fence/NV0039 7.13/25.54/1.48 → 7.12/25.61/1.55 ms,
+GPU 20.03/24.3% → 20.02/24.2%, 1521 draws in both. Transfer bytes
+unavailable. In controls, 4.61 of 5.86 queue ms overlapped measured
+claimant work, led by Skinning (1.64) and 01104A00 (1.19). Investigate
+those bodies next rather than treating queue delay as idle time.
+
+Rebuilt defaults, CTest 3/3. `tests/test_gfx_lifts.py` now includes
+01204800: 30,624 comparisons across 957 leaves against SPU words.
+`wws-recovery` (40): 8.402 flips/s, 119.02/132.64/156.93 ms, low 6.37,
+FIFO wall/CPU/link 90.25/61.97/25.66, CPU/queue 694.90/62.34,
+submit/fence/NV0039 6.82/28.17/1.72 ms, GPU 20.95 ms/23.8%, 1,302 draws.
+No major fault samples, dropped traces or ≥90 ms parks in these series.
+
 ## PB.Geometry producer (base `09527dc`)
 
 `python3 profiling/geometry_dependency.py 100 build/captures/pbg-default`

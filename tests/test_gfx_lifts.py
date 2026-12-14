@@ -17,10 +17,11 @@ source = ['#include "spu_interp.c"\n#undef A\n#undef B\n#undef I\n#undef T\n', s
           'void spu_indirect_branch(spu_context* ctx) { abort(); }']
 cases = []
 # KdTree predates the mask. Its last bi r0 ends before the constant table.
-post_wws = [(offset, end, None) for name, offset, base, end in JOBS
+extra_wws = [(offset, end, None) for name, offset, base, end in JOBS
             if name in {"k3_wws_01164a80", "k3_wws_01166900", "k3_wws_0116ba80",
-                        "k3_wws_0117eb00", "k3_wws_01181e80", "k3_wws_01188280"}]
-for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *post_wws]:
+                        "k3_wws_0117eb00", "k3_wws_01181e80", "k3_wws_01188280",
+                        "k3_wws_01204800"}]
+for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
     name = f"k3_wws_{offset+0x10000:08x}"
     text = (port / "generated/policy" / name / "spu_recomp.c").read_text()
     for addr, body in re.findall(r"void \w+_func_([0-9A-F]+)\(spu_context\* ctx\) \{\n(.*?)\n\}", text, re.S):

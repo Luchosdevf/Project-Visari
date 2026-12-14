@@ -10,12 +10,25 @@ JOBS = (0x42EC5602, 0x43188602)
 PB = 0x422A7E02
 
 
+def body_overlap(spans, start, stop, by_job):
+    """Intersect non-overlapping body intervals on one worker with a wait."""
+    if stop <= start:
+        return 0
+    covered = 0
+    left = max(0, bisect_left(spans, (start,)) - 1)
+    for t, end, sig, _ in spans[left:bisect_left(spans, (stop,))]:
+        us = max(0, min(end, stop) - max(t, start))
+        by_job[sig] += us
+        covered += us
+    return stop - start - covered
+
+
 def analyze(root, frames):
     marker = float((root / "events.tsv").read_text().split()[0]) * 1e6
     flips, waits = [], []
     pubs, loads, queues, dispatch = (defaultdict(list) for _ in range(4))
     claims = {}
-    calls = defaultdict(list)
+    bodies = defaultdict(list)
     pb_jobs = defaultdict(list)
     dependencies = []
     with (root / "frame.ftrace").open() as f:
@@ -33,7 +46,7 @@ def analyze(root, frames):
             elif kind == "20":
                 waits.append((t, end, b))
             elif kind == "22" and b in JOBS:
-                pubs[a].append((t, w, b))
+                pubs[a].append((t, w, b, end))
             elif kind == "23" and b == GFX:
                 dependencies.append((t, end))
             elif kind == "17" and a in JOBS:
@@ -46,18 +59,20 @@ def analyze(root, frames):
                 dispatch[w].append((end, a, b))
             elif kind == "31" and a == PB:
                 pb_jobs[w].append((t, end, b))
-            elif kind == "32" and a in GFX_BODIES:
-                calls[w].append((t, end, a, b))
-    for table in (pubs, loads, queues, dispatch, calls, pb_jobs):
+            elif kind == "32":
+                bodies[w].append((t, end, a, b))
+    for table in (pubs, loads, queues, dispatch, pb_jobs, bodies):
         for series in table.values():
             series.sort()
     flips = sorted(set(flips))
     if len(flips) <= frames:
         raise ValueError(f"Need {frames+1} flips; got {len(flips)}")
     cpu, counts, overlap = Counter(), Counter(), Counter()
-    for series in calls.values():
+    for series in bodies.values():
+        if any(a[1] > b[0] for a,b in zip(series, series[1:])):
+            raise ValueError("overlapping body intervals on one worker")
         for t, end, sig, us in series:
-            if flips[0] <= t <= end <= flips[frames] and us != 0xffffffff:
+            if sig in GFX_BODIES and flips[0] <= t <= end <= flips[frames] and us != 0xffffffff:
                 counts[sig] += 1
                 cpu[sig] += us
     for sig, us in cpu.most_common(12):
@@ -68,6 +83,8 @@ def analyze(root, frames):
         print(f"PB selection intervals: {len(samples)}, {sum(samples)/frames/1000:.3f} CPU ms/frame")
     totals, sources, preceding = Counter(), Counter(), Counter()
     producer_time = Counter()
+    pre_pb, pre_all = Counter(), Counter()
+    pre_gap = queue_gap = 0
     # Union observations across workers. Seeing a barrier elsewhere on the
     # same list is not proof that it blocked this particular descriptor.
     merged = []
@@ -87,7 +104,7 @@ def analyze(root, frames):
         i = bisect_left(series, (lo,))
         if i == len(series) or series[i][0] > hi:
             continue
-        put, w, sig = series[i]
+        put, w, sig, completed = series[i]
         found += 1
         jobs = dispatch[w]
         j = bisect_right(jobs, (put, float("inf"))) - 1
@@ -113,6 +130,10 @@ def analyze(root, frames):
                 begin = max(lo, lane[idx][0])
                 producer_time["before PB"] += begin - lo
                 producer_time["PB to enqueue"] += queued - begin
+                if begin > lo:
+                    for worker, spans in bodies.items():
+                        body_overlap(spans, lo, begin, pre_all)
+                    pre_gap += body_overlap(bodies.get(producer - 1, ()), lo, begin, pre_pb)
             else:
                 producer_time["unresolved"] += queued - lo
         # An earlier dispatch is not evidence that the worker was still busy.
@@ -129,14 +150,12 @@ def analyze(root, frames):
             first = max(0, bisect_left(merged, (start,))-1)
             for t, end in merged[first:bisect_left(merged, (selected,))]:
                 barrier += max(0, min(end, selected)-max(t, start))
-        series = calls[w]
-        k = max(0, bisect_left(series, (start,)) - 1)
-        for t, end, active, _ in series[k:bisect_left(series, (selected,))]:
-            overlap[f"{active:08x}"] += max(0, min(end, selected) - max(t, start))
+        queue_gap += body_overlap(bodies.get(w, ()), start, selected, overlap)
         matched += 1
         sources["PB" if producer else "PPU"] += hi - lo
-        for stage, stop in zip(("producer", "queue", "load", "dispatch", "body", "wake"),
-                               (queued, selected, ready, enter, put, hi)):
+        # A consumer can observe the word before the writer records its end.
+        for stage, stop in zip(("producer", "queue", "load", "dispatch", "body", "put", "wake"),
+                               (queued, selected, ready, enter, put, min(completed, hi), hi)):
             totals[stage] += max(0, stop - lo)
             lo = max(lo, stop)
         if j:
@@ -145,13 +164,17 @@ def analyze(root, frames):
     for group in (totals, sources):
         print("ms/frame", {k: round(v / frames / 1000, 3) for k, v in group.items()})
     print("Producer split (ms/frame)", {k: round(v/frames/1000, 3) for k,v in producer_time.items()})
+    for label, data in (("PB worker", pre_pb), ("all workers", pre_all)):
+        print(f"Before PB: {label} body overlap (worker-ms/frame)",
+              {f"{sig:08x}": round(us/frames/1000, 3) for sig,us in data.most_common(8) if us})
     print("Previous job on claimant (queue µs, unclipped)", preceding.most_common(6))
     print("Queue windows (ms/frame)", {s: round(t/frames/1000, 3) for s,t in progress.items()},
           "overlap with observed gfx dependencies", round(barrier/frames/1000, 3))
     print("Other gfx dispatches in those windows", during.most_common(6))
-    if calls and cpu:
-        print("Claimant gfx work during queue wait (ms/frame)",
-              {s: round(t/frames/1000, 3) for s,t in overlap.most_common(8) if t})
+    print("Claimant body overlap during queue wait (ms/frame)",
+          {f"{s:08x}": round(t/frames/1000, 3) for s,t in overlap.most_common(8) if t})
+    print("Outside measured bodies (ms/frame, not necessarily idle):",
+          "before PB", round(pre_gap/frames/1000, 3), "queue", round(queue_gap/frames/1000, 3))
 
 
 for path in sys.argv[2:]:
