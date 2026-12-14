@@ -81,6 +81,9 @@ non-Zen-specific path. Do not transfer a `-march=znver3` binary to an
 incompatible machine. No minimum CPU or RAM specification has been validated.
 
 Keep `CMAKE_BUILD_TYPE` empty to reproduce the per-file optimization settings.
+`K3_SPU_TRACE_GATE` groups inactive SPU diagnostics behind one check per
+instruction. Set `-DK3_SPU_TRACE_GATE=OFF` for separate checks; the default
+still supports interpreter statistics, tracing and instruction limits.
 `K3_SPU_DECODE_ON_USE` and `K3_SPU_REJOIN_LIMIT` default to `ON`; each has an
 `OFF` reference. `K3_OPT_SPU_DRAIN` defaults to `ON` for fresh configurations;
 use `cmake -S . -B build -U K3_OPT_SPU_DRAIN` to drop a cached override, or

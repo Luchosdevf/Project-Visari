@@ -1,0 +1,52 @@
+--- a/runtime/spu/spu_interp.c
++++ b/runtime/spu/spu_interp.c
+@@ -533,6 +533,11 @@
+         stats_seconds = setting ? atol(setting) : 0;
+     }
+     const uint64_t stats_interval = stats_seconds > 0 ? (uint64_t)stats_seconds * 1000u : 0;
++#ifdef SPU_INTERP_TRACE_GATE
++    /* Diagnostic budgets can only decrease during a run. Keep their
++     * individual checks off the normal instruction dispatch path. */
++    const int diagnostics = _tr > 0 || _g1 > 0 || stats_interval != 0;
++#endif
+     uint32_t ring[64]; int rc=0, rn=0;
+     for (;;) {
+         /* Match the lifted path: only synthetic HLE tasks may bypass the
+@@ -571,6 +576,10 @@
+             g_spu_interp_steps = steps;
+             return ctx->pc;
+         }
++        steps++;
++#ifdef SPU_INTERP_TRACE_GATE
++        if (!diagnostics) goto execute_word;
++#endif
+         if (_g1>0) {
+             int inr = (ctx->pc >= 0x26E80u && ctx->pc < 0x26F14u);
+             if (inr) { _g1in = 1; }
+@@ -586,7 +595,6 @@
+             }
+         }
+         if (_tr>0) { ring[rc&63]=ctx->pc; rc++; if(rn<64)rn++; }
+-        steps++;
+         if (stats_interval) spu_interp_sample(ctx, stats_interval);
+         /* SPU_STEPCAP=N: a task that never halts (infinite work/wait loop) never
+          * dumps its ring. Force a one-shot dump after N steps to see where it loops. */
+@@ -606,6 +614,10 @@
+             g_spu_interp_steps = steps;
+             return 0x2000u;
+         }
++#ifdef SPU_INTERP_TRACE_GATE
++execute_word:
++        ;
++#endif
+         const uint32_t executed_pc = ctx->pc;
+         if (spu_step_with_limit(ctx, &limit)) {
+             /* stop 0x110 = SYS_SPU_THREAD_STOP_RECEIVE_EVENT. The worker writes
+--- a/tools/test_spu_interpreter_handoff.py
++++ b/tools/test_spu_interpreter_handoff.py
+@@ -46,3 +46,5 @@
+ with tempfile.TemporaryDirectory(prefix='spu-interp-handoff-') as tmp:
+     run(tmp, ['-O1'])
+     run(tmp, ['-O2', '-ffp-contract=off', '-DSPU_DECODE_ON_USE', '-DSPU_INTERP_REJOIN_LIMIT'])
++    run(tmp, ['-O3', '-ffp-contract=off', '-DSPU_DECODE_ON_USE', '-DSPU_INTERP_REJOIN_LIMIT',
++              '-DSPU_INTERP_TRACE_GATE'])

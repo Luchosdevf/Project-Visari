@@ -20,7 +20,7 @@ cases = []
 extra_wws = [(offset, end, None) for name, offset, base, end in JOBS
             if name in {"k3_wws_01164a80", "k3_wws_01166900", "k3_wws_0116ba80",
                         "k3_wws_0117eb00", "k3_wws_01181e80", "k3_wws_01188280",
-                        "k3_wws_01204800"}]
+                        "k3_wws_01204800", "k3_wws_0111cc80"}]
 simd_jobs = {"k3_wws_01104a00", "k3_wws_011cc280"}
 simd_source = ['#include "fi_vector.h"', '#include "geometry_simd.h"']
 for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:

@@ -4,6 +4,12 @@ set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_interp.c"
              TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_OPTIONS
              "$<$<CONFIG:>:-O3>")
 option(K3_SPU_DECODE_ON_USE "Decode SPU immediate operands inside opcode handlers" ON)
+option(K3_SPU_TRACE_GATE "Group inactive interpreter diagnostics outside dispatch" ON)
+if(K3_SPU_TRACE_GATE)
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_interp.c"
+                 TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_DEFINITIONS
+                 SPU_INTERP_TRACE_GATE)
+endif()
 if(K3_SPU_DECODE_ON_USE)
     set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_interp.c"
                  TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_DEFINITIONS

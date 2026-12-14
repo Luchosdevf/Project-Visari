@@ -1,5 +1,39 @@
 # Campaign and Botzone measurement notes
 
+## SPU interpreter diagnostics (base `0053475`)
+
+`K3_SPU_TRACE_GATE` checks once per interpreter invocation whether any
+diagnostics are active. The dispatch loop can skip the individual checks
+but still counts instructions and tests the execution budget and native
+handoff. A = OFF, B = ON. Isolated warm FXAA campaign, temporary HDD1,
+`build/bot-nav/spirv` seed, CPU sampling, interpreter tracing disabled.
+`tracegate-a1/b2/b3/a4` (40 intervals each) reduced sampled interpreter
+CPU from 110.03 to 90.99 ms/interval and mean time from 117.53 to 114.77 ms.
+
+`tracewide-b1/a2/a3/b4` reversed order (100 each). Pooled intervals per
+mode; `tracegate-default` cleared the CMake override. Times in ms.
+
+| Mode | Flips/s / 1% low | Mean/p95/p99/max | Interpreter CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws/interval | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 8.322/5.91 | 120.16/145.70/160.63/176.57 | 113.80 | 728.53/49.81 | 93.79/68.11/23.48 | 20.11/25.3% | 1521 | 7.29/25.77/1.53 |
+| B | 8.508/6.30 | 117.54/141.82/155.92/161.41 | 94.90 | 692.27/51.29 | 94.96/68.86/19.48 | 20.20/25.7% | 1520 | 7.25/26.28/1.60 |
+| Default | 8.582/6.38 | 116.52/138.89/151.62/156.71 | 94.64 | 682.67/48.43 | 94.52/68.40/18.86 | 20.19/26.0% | 1519 | 7.21/26.34/1.61 |
+
+No lost CPU or trace samples, major fault samples or ≥90 ms FIFO parks
+in the long and default runs. Transfer bytes unavailable. The longest A
+interval included a 29.02 ms Skinning park. Fence and runnable waits rose
+slightly, but interpreter CPU and mean time fell in all four pairs.
+Verified clean SDK patch replay, three handoff configurations including
+trace step caps, 33,792 leaf comparisons across 1,056 entries and CTest 3/3.
+
+Rejected two independent SIMD byte-move/FI trials before this test.
+PB.Geometry selection CPU fell from 20.22 to 15.43 ms/interval but mean
+time rose in both `pbbytes` (ABBA, 40 each, 117.45 → 120.01 ms; five major
+fault samples in a1) and `pbwide` (BAAB, 100 each, 120.62 → 122.29 ms).
+Kept the additional 99 PB leaf tests. WWS 01039000 (`geo39`, ABBA, 40
+each) barely changed job CPU (6.76 → 6.68 ms) and increased mean time
+from 118.62 to 119.19 ms. Both jobs retain their prior implementations.
+
 ## WWS 011CC280 SIMD (base `d2cf6a6`)
 
 Reuse the geometry byte moves and integer FI interpolation in 011CC280
