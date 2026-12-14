@@ -1,44 +1,5 @@
 # Post-processing on Linux
 
-## Fused Upsample and layer composition
-
-With `K3_ZEN3_POST` and `K3_POST_COMPUTE` enabled, set `PS3_K3_CHAIN=1`
-and `PS3_K3_UPSAMPLE_VK=verify` to check the 160×60 RGBA8 path. Use
-`PS3_K3_UPSAMPLE_VK=1` to publish after eight matches per blend type.
-Leave the other compute experiments off. The default remains native.
-
-One dispatch performs the padded 2× filter and either saturating addition
-or alpha-weighted addition. The blend consumes the filtered value directly
-in registers. The host still needs both outputs: the lifted caller can
-return to the scheduler between operations. Before using a cached blend,
-check the context, layout, operation and both full input byte sequences.
-Keep the lifted last row pair and blend tail for register state. Queue
-contention falls back to the native job. This is one fence per accepted
-tile, not a resident frame graph.
-
-`chain-check` logged at least 2,048 alpha and 512 additive comparisons
-without mismatch. `chain-bot` published both variants (40 intervals,
-7.129 flips/s, mean/p95/p99 140.28/164.86/171.76 ms, low 5.82).
-Campaign ABBA, 100 intervals per run, same binary and warm isolated route:
-
-| Mode | Flips/s / low | Mean/p95/p99/max ms | Upsample CPU / Unlock | Worker CPU/queue | FIFO wall/CPU/link | Graphics ms / busy | Draws | Submit/fence/NV0039 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| chain-a CPU | 7.369/5.59 | 135.71/161.22/175.36/179.48 | 11.31/22.77 | 797.24/63.90 | 100.48/72.48/31.49 | 20.42/23.8% | 1523 | 7.68/27.74/1.36 |
-| chain-b fused | 7.337/5.58 | 136.29/168.36/174.77/181.84 | 13.05/24.65 | 806.25/60.08 | 100.84/73.21/31.70 | 20.38/24.1% | 1521 | 7.64/27.55/1.45 |
-
-No recorded parks ≥90 ms or trace losses. The mean difference is within
-run-to-run variation; both fused runs increased Upsample CPU and Unlock.
-
-For inter-job dependencies use `PS3_FTRACE_MEMORY=12910400:13800000`
-on a separate 40-interval capture, then run
-`python3 profiling/post_edges.py build/captures/chain-dma 12`.
-In those 12 intervals, observed GET bytes following tagged PUTs included
-42,201,600 MLAA → Upsample, 22,358,720 Upsample → DoF, 10,812,544 Motion
-Blur → DoF, 11,624,832 Horizontal → Vertical and 2,905,408 Vertical →
-Horizontal. These are repeated accesses across address reuse. They do
-not establish unique surfaces, order within a frame, concurrent write
-ownership or absence of PPU readers. Guest publication remains required.
-
 ## Experimental Vulkan post loops
 
 Build with `-DK3_ZEN3_POST=ON -DK3_POST_COMPUTE=ON`. Both the additional

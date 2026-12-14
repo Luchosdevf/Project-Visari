@@ -46,15 +46,6 @@ void writePixel(uint i, ivec4 middle, ivec4 vertical) {
 #else
     if (words == 1u) {
         data[i] = v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
-#ifdef FUSED_CHAIN
-        // Keep the guest-visible intermediate, but feed the blend from registers.
-        uint local = i - outputBase;
-        uint raw = data[4096u + local];
-        uvec4 layer = (uvec4(raw) >> uvec4(0,8,16,24)) & 255u;
-        if (data[4095] != 0u) layer = (layer * (256u-v.x)) >> 8;
-        v = min(v+layer,uvec4(255u));
-        data[i+9600u] = v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
-#endif
     } else {
         data[i] = swapPairs((v.x & 65535u) | (v.y << 16));
         data[i+1u] = swapPairs((v.z & 65535u) | (v.w << 16));

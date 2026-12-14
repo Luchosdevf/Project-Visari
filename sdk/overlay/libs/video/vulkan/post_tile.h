@@ -181,31 +181,6 @@ int rsx_vk_post_loop(const u32* code, size_t bytes, void* regs, void* ls, void* 
     return ok;
 }
 
-int rsx_vk_scene_chain(const u32* code, size_t bytes, const void* src, const void* layer,
-                       u32 alpha, void* outputs)
-{
-    if (pthread_mutex_trylock(&tile_lock)) return 0;
-    int ok = 0;
-    if (tile.queue && !tile.failed) {
-        VkPipeline pipeline;
-        if (tile_pipeline(code, bytes, &pipeline, NULL, NULL)) tile.failed = 1;
-        else {
-            const u32 args[] = {80, 30, 88, 89, 1, 16384};
-            u32* data = tile.storage.ptr;
-            memcpy(data, src, 31*352 + 82*4);
-            data[4095] = alpha;
-            memcpy(data+4096, layer, 38400);
-            if (tile_dispatch(pipeline, args, 10, 4)) tile.failed = 1;
-            else {
-                memcpy(outputs, data+16384, 2*38400);
-                ok = 1;
-            }
-        }
-    }
-    pthread_mutex_unlock(&tile_lock);
-    return ok;
-}
-
 int rsx_vk_upsample_tile(const u32* code, size_t bytes, const void* src, void* dst,
                          u32 width, u32 rows, u32 pitch, u32 bpp)
 {

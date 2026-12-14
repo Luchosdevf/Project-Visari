@@ -15,76 +15,6 @@ static inline __m256i up_blend(__m256i a, __m256i b, int alpha)
     return _mm256_adds_epu8(a,b);
 }
 
-#ifdef K3_CHAIN_COMPUTE
-#include "k3_chain_spv.h"
-int rsx_vk_scene_chain(const uint32_t*, size_t, const void*, const void*, uint32_t, void*);
-enum { CHAIN_BYTES = 640*60 };
-static SPU_THREAD_LOCAL struct {
-    const spu_context* owner;
-    unsigned dst, layer, publish;
-    int alpha;
-    unsigned char input[CHAIN_BYTES], output[2*CHAIN_BYTES];
-} chain;
-static unsigned chain_checks[2], chain_failed;
-
-static int chain_begin(spu_context* ctx, unsigned src, unsigned dst, int publish)
-{
-    chain.owner = NULL;
-    unsigned desc = ctx->gpr[86]._u32[0] & ~15u;
-    unsigned flags = spu_ls_read32(ctx,desc+24) & 0x1800;
-    unsigned layer = spu_ls_read32(ctx,ctx->gpr[1]._u32[0]+192);
-    if (!flags || spu_ls_read32(ctx,desc+20) != 0x00a0003c ||
-        layer < 0x6000 || layer > 0x3e000-CHAIN_BYTES || (layer & 15) ||
-        (layer < dst+CHAIN_BYTES && dst < layer+CHAIN_BYTES) ||
-        __atomic_load_n(&chain_failed,__ATOMIC_RELAXED)) return 0;
-    int alpha = !!(flags & 0x800);
-    memcpy(chain.input,ctx->ls+layer,CHAIN_BYTES);
-    if (!rsx_vk_scene_chain(k3_chain_spv,sizeof k3_chain_spv,ctx->ls+src-356,
-                            chain.input,alpha,chain.output)) return 0;
-    chain.owner = ctx;
-    chain.dst = dst;
-    chain.layer = layer;
-    chain.alpha = alpha;
-    chain.publish = publish && __atomic_load_n(&chain_checks[alpha],__ATOMIC_RELAXED) >= 8;
-    if (chain.publish) memcpy(ctx->ls+dst,chain.output,CHAIN_BYTES-1280);
-    return chain.publish;
-}
-
-static int chain_blend(spu_context* ctx, unsigned d, unsigned s, unsigned bytes, int alpha)
-{
-    if (chain.owner != ctx || bytes != CHAIN_BYTES || d != chain.dst ||
-        s != chain.layer || alpha != chain.alpha) return 0;
-    chain.owner = NULL;
-    if (__atomic_load_n(&chain_failed,__ATOMIC_RELAXED) ||
-        memcmp(chain.input,ctx->ls+s,bytes)) return 0;
-    unsigned char* result = chain.output+bytes;
-    if (memcmp(chain.output,ctx->ls+d,bytes)) {
-        fprintf(stderr,"[chain] intermediate mismatch or changed LS; disabling\n");
-        __atomic_store_n(&chain_failed,1,__ATOMIC_RELAXED);
-        return 0;
-    }
-    if (chain.publish) {
-        // The lifted epilogue needs the original last two vectors.
-        memcpy(ctx->ls+d,result,bytes-32);
-    } else {
-        for (unsigned i=0;i<bytes;i+=32) {
-            __m256i a = _mm256_loadu_si256((const __m256i*)(ctx->ls+d+i));
-            __m256i b = _mm256_loadu_si256((const __m256i*)(ctx->ls+s+i));
-            __m256i expected = up_blend(a,b,alpha);
-            if (memcmp(&expected,result+i,32)) {
-                fprintf(stderr,"[chain] blend mismatch at %u; disabling\n",i);
-                __atomic_store_n(&chain_failed,1,__ATOMIC_RELAXED);
-                return 0;
-            }
-        }
-    }
-    unsigned n = __atomic_add_fetch(&chain_checks[alpha],1,__ATOMIC_RELAXED);
-    if (!(n & (n-1)) || n == 9)
-        fprintf(stderr,"[chain] %s alpha=%d count=%u\n",chain.publish?"published":"matched",alpha,n);
-    return chain.publish;
-}
-#endif
-
 /* At the back edge the prologue has already loaded both original inputs.
  * Preserve its non-loop outputs and replay the last two vector iterations
  * through the lifted prologue to reconstruct the pipeline and read-aheads. */
@@ -120,12 +50,7 @@ static int up_blend_prefix(spu_context* ctx, int alpha, void (*tail)(spu_context
     };
     u128 saved[11], r66 = r[66];
     for (unsigned i=0;i<11;i++) saved[i]=r[keep[alpha][i]];
-#ifdef K3_CHAIN_COMPUTE
-    int fused = chain_blend(ctx,d,s,bytes,alpha);
-#else
-    const int fused = 0;
-#endif
-    for (unsigned i=0;!fused && i<bytes-32;i+=32) {
+    for (unsigned i=0;i<bytes-32;i+=32) {
         __m256i a = _mm256_loadu_si256((const __m256i*)(ctx->ls+d+i));
         __m256i b = _mm256_loadu_si256((const __m256i*)(ctx->ls+s+i));
         _mm256_storeu_si256((__m256i*)(ctx->ls+d+i),up_blend(a,b,alpha));
