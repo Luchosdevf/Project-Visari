@@ -1,5 +1,45 @@
 # Post-processing on Linux
 
+## Direct scene output and mapped input (base `bfd3776`)
+
+The experimental 1280×720 upsample + blend path still needs the original
+SPU publication for other guest readers. It is not a replacement for MLAA,
+motion blur or DoF. The existing dispatch covers all 96 tiles together.
+`PS3_K3_SCENE_DIRECT=1` writes the composed result to the sampled image
+through an identity storage view, avoiding a 3,686,400-byte GPU copy.
+`PS3_K3_SCENE_MAPPED=1` additionally rotates a coherent producer buffer
+with a fence-retired batch slot, avoiding a 4,768,128-byte host copy
+after initialization. The producer retains its buffer on a rejected
+snapshot. Original input gathering, full byte comparison, guest PUTs
+and Unlock remain in place. Both additions are off by default.
+
+```sh
+PS3_K3_SCENE_COMPUTE=verify PS3_K3_SCENE_DIRECT=1 PS3_K3_SCENE_MAPPED=1 \
+  python3 profiling/campaign.py build/captures/scene-check \
+  --qa .local/qa --prime build/bot-nav/spirv --tmp-hdd1 --cpu -n 40
+```
+
+Use `PS3_K3_SCENE_COMPUTE=1` for timings, `=0` for native. The standalone
+`python3 tests/test_vk_residency.py build --scene` verified 24 synthetic
+images across three paths and two byte orders. `directscene-verify` and
+`mappedscene-verify` each logged at least 64 exact scene readbacks. CTest
+passed 3/3. Discarded `directscene-ref`: relinking invalidated CPU maps.
+Initial 40-interval screens `directscene-native/a/b` (native/buffer/direct)
+averaged 127.29/127.35/129.19 ms; direct output alone did not improve time.
+
+`mappedscene-b/a/a2/b2` compared direct output with mapped input off (a)
+and on (b), 40 warm headless intervals each, same executable. Times in ms
+per flip. Scene measures FIFO-side preparation, not GPU shader duration.
+
+| Mode | Flips/s / low | Mean/p95/p99/max | Scene / Upsample CPU | Unlock | Worker CPU/queue | FIFO wall/CPU/link | Graphics/busy | Draws | Submit/fence/NV0039 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a | 7.787/6.10 | 128.42/147.08/164.05/164.05 | 0.568/11.86 | 13.03 | 770.46/78.60 | 93.77/64.15/30.56 | 21.08/23.2% | 1308 | 7.07/29.09/1.25 |
+| b | 7.825/6.64 | 127.79/142.83/150.68/150.68 | 0.215/11.44 | 12.17 | 765.13/69.54 | 94.64/64.75/29.28 | 21.30/23.1% | 1305 | 7.11/29.37/1.34 |
+
+No dropped samples, major fault samples or ≥90 ms parks in the paired
+windows. Preparation fell in both pairs, but graphics and fence time
+increased slightly. This does not demonstrate a win over native execution.
+
 ## Fast screening and repeated rows (base `a49ac85`)
 
 Run `python3 tests/compute_replay.py --quick build/vk-loops horizontal_blur vertical_blur`

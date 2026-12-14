@@ -1,0 +1,217 @@
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -148,6 +148,7 @@
+     VkImage        img;
+     VkDeviceMemory mem;
+     VkImageView    view;
++    VkImageView    storage_view;
+ } vk_image;
+ 
+ #define VK_SAMPLER_CACHE 32
+@@ -523,6 +524,7 @@
+         ++s_vk.view_epoch;
+         pvkDestroyImageView(s_vk.device, im->view, NULL);
+     }
++    if (im->storage_view) pvkDestroyImageView(s_vk.device, im->storage_view, NULL);
+     if (im->img)  pvkDestroyImage(s_vk.device, im->img, NULL);
+     if (im->mem)  pvkFreeMemory(s_vk.device, im->mem, NULL);
+     memset(im, 0, sizeof *im);
+@@ -2452,6 +2454,11 @@
+ } s_r16;
+ static VkPipeline s_scene_compute;
+ static int s_scene_mode;
++static int s_scene_direct;
++static int s_scene_mapped;
++static vk_buffer s_scene_writing;
++extern const u32* k3_scene_exchange(const void*,void*,size_t*) __attribute__((weak));
++extern const u32* k3_scene_direct_shader(size_t*) __attribute__((weak));
+ extern const u32* k3_scene_snapshot(const void*, void*, size_t*) __attribute__((weak));
+ static u8* s_eng_constants;
+ 
+@@ -2800,6 +2807,14 @@
+     const char* scene_mode = getenv("PS3_K3_SCENE_COMPUTE");
+     if (s_r16.enabled && scene_mode && k3_scene_snapshot)
+         s_scene_mode = !strcmp(scene_mode,"verify") ? 2 : !strcmp(scene_mode,"1");
++    const char* direct = getenv("PS3_K3_SCENE_DIRECT");
++    if (s_scene_mode && direct && !strcmp(direct,"1") && k3_scene_direct_shader) {
++        VkFormatProperties p;
++        pvkGetPhysicalDeviceFormatProperties(s_vk.phys,VK_FORMAT_R8G8B8A8_UNORM,&p);
++        s_scene_direct = !!(p.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
++        const char* mapped = getenv("PS3_K3_SCENE_MAPPED");
++        s_scene_mapped = s_scene_direct && k3_scene_exchange && mapped && !strcmp(mapped,"1");
++    }
+     const char* inflight = getenv("PS3RECOMP_VK_DRAW_INFLIGHT");
+     s_vk_batch_async = s_vk.eng_batch && inflight && strcmp(inflight, "2") == 0;
+     if (s_vk_batch_async) {
+@@ -2914,6 +2929,12 @@
+     if (s_scene_compute) pvkDestroyPipeline(s_vk.device, s_scene_compute, NULL);
+     s_scene_compute = VK_NULL_HANDLE;
+     s_scene_mode = 0;
++    s_scene_direct = 0;
++    if (s_scene_mapped) {
++        k3_scene_exchange(NULL,NULL,NULL);
++        vk_destroy_buffer(&s_scene_writing);
++        s_scene_mapped = 0;
++    }
+     if (s_r16.pipeline) pvkDestroyPipeline(s_vk.device, s_r16.pipeline, NULL);
+     if (s_r16.layout) pvkDestroyPipelineLayout(s_vk.device, s_r16.layout, NULL);
+     if (s_r16.pool) pvkDestroyDescriptorPool(s_vk.device, s_r16.pool, NULL);
+@@ -3261,7 +3282,13 @@
+     u32 type;
+     if (s_scene_mode == 2 && w == 1280 && h == 720 && vf == VK_FORMAT_R8G8B8A8_UNORM)
+         ici.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-    if (pvkCreateImage(s_vk.device, &ici, NULL, &o->im.img) != VK_SUCCESS) goto fail;
++    if (s_scene_direct && !depth && !cube && mips==1 && w==1280 && h==720 &&
++        vf==VK_FORMAT_R8G8B8A8_UNORM) ici.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
++    if (pvkCreateImage(s_vk.device, &ici, NULL, &o->im.img) != VK_SUCCESS) {
++        if (!(ici.usage & VK_IMAGE_USAGE_STORAGE_BIT)) goto fail;
++        ici.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
++        if (pvkCreateImage(s_vk.device, &ici, NULL, &o->im.img) != VK_SUCCESS) goto fail;
++    }
+     pvkGetImageMemoryRequirements(s_vk.device, o->im.img, &req);
+     if (vk_find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &type) &&
+         vk_find_memory_type(req.memoryTypeBits, 0, &type)) goto fail;
+@@ -3271,6 +3298,10 @@
+         pvkBindImageMemory(s_vk.device, o->im.img, o->im.mem, 0) != VK_SUCCESS ||
+         vk_eng_make_view(o->im.img, vf, mips, vk_remap(remap, rsx_fmt), view_type, &o->im.view))
+         goto fail;
++    /* Storage descriptors require identity swizzles, unlike RSX samplers. */
++    if ((ici.usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
++        vk_eng_make_view(o->im.img,vf,1,(VkComponentMapping){0},view_type,&o->im.storage_view))
++        o->im.storage_view = VK_NULL_HANDLE;
+     o->kind = VK_ENG_TEXTURE; o->fmt = vf; o->w = w; o->h = h; o->cube = (u8)cube;
+     o->depth = depth; o->mips = mips;
+     o->bpp = bc ? 0 : bpp; o->block = bc ? bpp : 0;
+@@ -3320,10 +3351,11 @@
+     const VkDescriptorSetLayoutBinding bindings[] = {
+         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
++        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+     };
+     const VkDescriptorSetLayoutCreateInfo set_layout = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+-        .bindingCount = 2, .pBindings = bindings,
++        .bindingCount = s_scene_direct ? 3 : 2, .pBindings = bindings,
+     };
+     VK_CHECK(pvkCreateDescriptorSetLayout(s_vk.device, &set_layout, NULL, &s_r16.set_layout),
+              "R16 compute descriptor layout");
+@@ -3335,10 +3367,11 @@
+     };
+     VK_CHECK(pvkCreatePipelineLayout(s_vk.device, &layout, NULL, &s_r16.layout), "R16 compute layout");
+     enum { SET_COUNT = VK_BATCH_LANES * VK_R16_SLOTS };
+-    const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * SET_COUNT };
++    const VkDescriptorPoolSize sizes[] = {{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * SET_COUNT },
++                                          { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SET_COUNT }};
+     const VkDescriptorPoolCreateInfo pool = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+-        .maxSets = SET_COUNT, .poolSizeCount = 1, .pPoolSizes = &size,
++        .maxSets = SET_COUNT, .poolSizeCount = s_scene_direct ? 2 : 1, .pPoolSizes = sizes,
+     };
+     VK_CHECK(pvkCreateDescriptorPool(s_vk.device, &pool, NULL, &s_r16.pool), "R16 compute descriptor pool");
+     VkDescriptorSetLayout layouts[SET_COUNT];
+@@ -3415,6 +3448,8 @@
+         s_r16.used = 0;
+     }
+     if (s_r16.used == VK_R16_SLOTS) return -1;
++    const int direct = scene && s_scene_direct;
++    if (direct && !o->im.storage_view) return -1;
+     const u32 input_bytes = scene ? 96*(352*32+4+640*60) : (tl->face_bytes + 3u) & ~3u;
+     const u32 output_bytes = w*h*(scene ? 4u : 2u);
+     vk_buffer* in = &s_r16.input[s_vk_batch_lane][s_r16.used];
+@@ -3422,7 +3457,23 @@
+         return -1;
+     if (scene) {
+         size_t size = 0;
+-        const u32* code = k3_scene_snapshot(src,in->ptr,&size);
++        const u32* code;
++        if (s_scene_mapped) {
++            if (!s_scene_writing.ptr) {
++                if (!vk_eng_batch_buffer(&s_scene_writing,input_bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
++                    vk_destroy_buffer(&s_scene_writing);
++                    return -1;
++                }
++                k3_scene_exchange(NULL,s_scene_writing.ptr,NULL);
++            }
++            code = k3_scene_exchange(src,in->ptr,&size);
++            if (code) {
++                vk_buffer retired = *in;
++                *in = s_scene_writing;
++                s_scene_writing = retired;
++            }
++        } else code = k3_scene_snapshot(src,in->ptr,&size);
++        if (code && direct) code = k3_scene_direct_shader(&size);
+         if (!code || (!s_scene_compute && vk_scene_pipeline(code,size))) return -1;
+     } else {
+         memcpy(in->ptr, src, tl->face_bytes);
+@@ -3433,13 +3484,15 @@
+     const VkDescriptorBufferInfo buffers[] = {
+         {in->buf, 0, input_bytes}, {s_r16.output.buf, 0, output_bytes},
+     };
++    const VkDescriptorImageInfo image = {VK_NULL_HANDLE,o->im.storage_view,VK_IMAGE_LAYOUT_GENERAL};
+     const VkWriteDescriptorSet writes[] = {
+         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+           .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+           .pBufferInfo = &buffers[0] },
+         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+-          .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+-          .pBufferInfo = &buffers[1] },
++          .dstBinding = direct ? 2 : 1, .descriptorCount = 1,
++          .descriptorType = direct ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++          .pBufferInfo = &buffers[1], .pImageInfo = &image },
+     };
+     pvkUpdateDescriptorSets(s_vk.device, 2, writes, 0, NULL);
+     vk_end_batch_render_pass();
+@@ -3449,7 +3502,9 @@
+         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .buffer = s_r16.output.buf, .size = VK_WHOLE_SIZE,
+     };
+-    pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++    if (direct) vk_barrier_image(o->im.img,VK_IMAGE_ASPECT_COLOR_BIT,
++        o->undefined_layout ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL);
++    else pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           0, 0, NULL, 1, &reuse, 0, NULL);
+     const u32 extent = w < h ? w : h;
+     const u32 constants[] = {scene ? (u32)rsx_texture_argb_is_rgba() : w,
+@@ -3461,17 +3516,21 @@
+     if (scene) pvkCmdDispatch(s_vk.cmd, 10, 4, 96);
+     else pvkCmdDispatch(s_vk.cmd, (w / 2u + 63u) / 64u, h, 1);
+     const int verify = scene && s_scene_mode == 2;
+-    reuse.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+-    reuse.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+-    pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                          0, 0, NULL, 1, &reuse, 0, NULL);
+-    vk_barrier_image(o->im.img, VK_IMAGE_ASPECT_COLOR_BIT,
+-                     o->undefined_layout ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL);
+-    const VkBufferImageCopy copy = {
+-        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, mip, face, 1 },
+-        .imageExtent = { w, h, 1 },
+-    };
+-    pvkCmdCopyBufferToImage(s_vk.cmd, s_r16.output.buf, o->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
++    if (direct) {
++        vk_barrier_image(o->im.img,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL);
++    } else {
++        reuse.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
++        reuse.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++        pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                              0, 0, NULL, 1, &reuse, 0, NULL);
++        vk_barrier_image(o->im.img, VK_IMAGE_ASPECT_COLOR_BIT,
++                         o->undefined_layout ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL);
++        const VkBufferImageCopy copy = {
++            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, mip, face, 1 },
++            .imageExtent = { w, h, 1 },
++        };
++        pvkCmdCopyBufferToImage(s_vk.cmd, s_r16.output.buf, o->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
++    }
+     o->undefined_layout = 0;
+     o->batch_id = s_vk_batch_id;
+     const int rc = vk_end_batch_command();
+@@ -3492,7 +3551,8 @@
+         }
+         ++frames;
+         if (!(frames & (frames-1)))
+-            fprintf(stderr,"[scene] %s %u frames (96 blocks each)\n",verify?"verified":"dispatched",frames);
++            fprintf(stderr,"[scene] %s %u frames (96 blocks each, %s)\n",verify?"verified":"dispatched",
++                    frames,s_scene_mapped?"mapped":direct?"direct":"buffer");
+     }
+     rsx_profile_end(scene ? RSX_PROFILE_SCENE_COMPUTE : RSX_PROFILE_TEXTURE_R16_COMPUTE,
+                     output_bytes, started);

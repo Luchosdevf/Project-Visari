@@ -2,12 +2,19 @@
  * readback. The synthetic oracle below uses independent scalar indexing. */
 #include "rsx_vulkan_backend.c"
 #include "k3_scene_spv.h"
+#include "k3_scene_direct_spv.h"
+const u32* k3_scene_direct_shader(size_t* bytes)
+{
+    *bytes = sizeof k3_scene_direct_spv;
+    return k3_scene_direct_spv;
+}
 #include <assert.h>
 uint8_t* vm_base;
 static u8 inputs[96][32][88][4], pixels[720][1280][4];
 static u32 flags[96];
 static u8 layer[96][60][160][4];
 static int available;
+static void* writing;
 const u32* k3_scene_snapshot(const void* src, void* dst, size_t* size)
 {
     if (!available || src != pixels) return NULL;
@@ -17,10 +24,23 @@ const u32* k3_scene_snapshot(const void* src, void* dst, size_t* size)
     *size = sizeof k3_scene_spv;
     return k3_scene_spv;
 }
+const u32* k3_scene_exchange(const void* src, void* next, size_t* size)
+{
+    if (!src) {
+        writing = next;
+        return NULL;
+    }
+    assert(writing && writing != next);
+    const u32* code = k3_scene_snapshot(src,writing,size);
+    if (code) writing = next;
+    return code;
+}
 int main(void)
 {
     assert(!rsx_vulkan_backend_init(32,32,"Upsample scene"));
     assert(s_scene_mode == 2);
+    assert(s_scene_direct == atoi(getenv("PS3_K3_SCENE_DIRECT")));
+    assert(s_scene_mapped == atoi(getenv("PS3_K3_SCENE_MAPPED")));
     rsx_tex_level levels[RSX_MAX_TEXTURE_LEVELS];
     assert(rsx_texture_mip_chain(0xa5,1280,720,1,5120,levels) == 1);
     for (int f=0; f<4; ++f) {
@@ -48,4 +68,5 @@ int main(void)
         vk_eng_release(NULL,h);
     }
     rsx_vulkan_backend_shutdown();
+    assert(!writing);
 }
