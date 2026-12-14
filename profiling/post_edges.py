@@ -1,7 +1,6 @@
 """Count traced GET bytes by last completed writer, not proof of ownership."""
 from collections import Counter
 from pathlib import Path
-import sys
 
 NAMES = {
     0x42AADE02: "MLAA", 0x42AE5C02: "MotionBlur", 0x431E3A02: "Upsample",
@@ -11,7 +10,7 @@ NAMES = {
 BASE, END = 0x12910400, 0x13800000
 
 
-def edges(path, frames):
+def edges(path, frames, coverage=None):
     if "PS3_FTRACE_MEMORY=12910400:13800000" not in (path/"mode.txt").read_text().splitlines():
         raise ValueError("requires PS3_FTRACE_MEMORY=12910400:13800000")
     marker = float((path/"events.tsv").read_text().split()[0])*1e6
@@ -30,35 +29,64 @@ def edges(path, frames):
                 flips.add(start)
                 continue
             addr = int(addr,16)
-            lo, hi = max(addr,BASE)-BASE, min(addr+int(size,16),END)-BASE
+            length = int(size,16)
+            lo, hi = max(addr,BASE)-BASE, min(addr+length,END)-BASE
             if lo >= hi:
                 continue
             writer = int(who) if kind == "35" else 0
             if kind == "34":
                 if int(who) in NAMES:
-                    events.append((start, 1, lo, hi, int(who)))
+                    events.append((start, 1, lo, hi, int(who), length))
             else:
                 # Invalidate on entry, then tag only completed MFC PUTs.
-                events.append((start, 0, lo, hi, 0))
+                events.append((start, 0, lo, hi, 0, length))
                 if writer in NAMES:
-                    events.append((float(end), 2, lo, hi, writer))
+                    events.append((float(end), 2, lo, hi, writer, length))
+    if not 0 < frames < len(flips):
+        raise ValueError(f"requested {frames} intervals, observed {len(flips)} flips")
     first, last = sorted(flips)[0], sorted(flips)[frames]
     tags = {sig: i for i, sig in enumerate(NAMES, 1)}
     labels = [None, *NAMES.values()]
     owners = bytearray(END-BASE)
     totals = Counter()
-    for t, action, lo, hi, sig in sorted(events):
+    for t, action, lo, hi, sig, length in sorted(events):
         if t >= last:
             break
         if action != 1:
             owners[lo:hi] = bytes([tags.get(sig, 0)])*(hi-lo)
         elif t >= first:
             block = owners[lo:hi]
-            for tag in set(block)-{0}:
+            sources = set(block)
+            if coverage is not None:
+                # A single tag may span many PUTs by different jobs of the
+                # same type. Never count clipped GETs as fully covered.
+                if length != len(block):
+                    source = "clipped"
+                elif len(sources) != 1:
+                    source = "mixed"
+                else:
+                    source = labels[block[0]] or "unknown"
+                coverage[NAMES[sig], source, "GETs"] += 1
+                coverage[NAMES[sig], source, "bytes"] += len(block)
+            for tag in sources-{0}:
                 totals[labels[tag], NAMES[sig]] += block.count(tag)
     return totals
 
 
 if __name__ == "__main__":
-    for (source, target), size in edges(Path(sys.argv[1]), int(sys.argv[2])).most_common():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    parser.add_argument("frames", type=int)
+    parser.add_argument("--coverage", action="store_true",
+                        help="group observed GETs by whole-range producer signature")
+    args = parser.parse_args()
+    coverage = Counter() if args.coverage else None
+    for (source, target), size in edges(args.capture, args.frames, coverage).most_common():
         print(f"{source} -> {target}: {size:,} B")
+    if coverage is not None:
+        print("GET coverage (in-range bytes; signatures, not individual jobs):")
+        for target, source, unit in sorted(coverage):
+            if unit == "GETs":
+                print(f"{target} <- {source}: {coverage[target, source, unit]:,} GETs, "
+                      f"{coverage[target, source, 'bytes']:,} B")

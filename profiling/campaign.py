@@ -15,7 +15,7 @@ BUILD = PORT / "build"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path, help="new capture directory")
-    parser.add_argument("-n", type=int, choices=(40, 60, 100, 150), default=40)
+    parser.add_argument("-n", type=int, choices=(12, 40, 60, 100, 150), default=40)
     parser.add_argument("--qa", type=Path, required=True, help="private fixture with disc/ and hdd0/")
     parser.add_argument("--prime", type=Path, default=BUILD/"spirv-cache")
     parser.add_argument("--cold", action="store_true")

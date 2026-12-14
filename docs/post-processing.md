@@ -1,5 +1,29 @@
 # Post-processing on Linux
 
+## Whole GET attribution (base `27887d2`)
+
+Use `PS3_FTRACE_MEMORY=12910400:13800000` with `campaign.py --launcher-aa
+--tmp-hdd1 --cpu -n 12` for short dependency captures. Run
+`python3 profiling/post_edges.py build/captures/fxaa-dma 12 --coverage`.
+The first attempt rejected `-n 12` before launch; the runner now accepts it.
+The existing `chain-dma` reference still reports 10,812,544 bytes from
+motion to DoF, including 10,804,480 in single-signature GETs.
+
+In `fxaa-dma`, of 59,688,768 observed in-range DoF GET bytes, entire GETs
+tagged Motion Blur accounted for 10,729,472 (17.98%), Upsample 22,446,656
+(37.61%) and unknown 25,785,856 (43.20%). Mixed GETs covered 40,192 bytes.
+These are repeated accesses, not unique bytes. A tag is the last observed
+completed producer signature at GET entry, not a job ID, proof of exclusive
+ownership or a guarantee against overlapping writes. Keep CPU publication.
+Next identify untagged writers before attempting resident handoff.
+
+Diagnostic only (memory tracing overhead): 12 intervals, 7.453 flips/s,
+134.17/154.85/154.85 ms mean/p95/p99, max 154.85, low 6.46, 22 presents.
+FIFO wall/CPU/link 98.48/65.44/31.33 ms (LightProbes 15.62, Skinning
+15.37 ms of link waits); worker CPU/queue 823.14/128.52 ms, GPU 21.61 ms
+and 20.7% busy, 1,299 draws, submit/fence/NV0039 7.41/29.88/1.53 ms.
+No trace drops, major fault samples or ≥90 ms parks.
+
 ## Launcher AA and FIFO screening (base `a67e20a`)
 
 The Linux launcher now requests Vulkan FXAA by default, retaining the
