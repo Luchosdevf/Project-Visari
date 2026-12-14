@@ -27,6 +27,8 @@ find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 find_package(SDL2 REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED cairo)
+# Static glslang packages can reference Threads::Threads on Ubuntu.
+find_package(Threads REQUIRED)
 find_package(glslang CONFIG REQUIRED)
 find_program(K3_GLSLANG glslangValidator REQUIRED)
 set(PS3RECOMP_RSX_VULKAN ON CACHE BOOL "Use the Vulkan backend")

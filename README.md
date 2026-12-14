@@ -1,6 +1,10 @@
 # Project Visari
 
-**Early Proof of Concept · Linux x86-64 only · Killzone 3 (BCUS98234, version 1.00)**
+**Early Proof of Concept · Linux x86-64 · Killzone 3 (BCUS98234, version 1.00)**
+
+**Windows developers:** see [Windows via WSL2 and WSLg](docs/windows.md)
+for the experimental `visari.cmd` launcher. It builds the Linux executable
+inside WSL. Windows execution has not been verified on a Windows host.
 
 Project Visari is an unofficial native PC recompilation of *Killzone 3*. It uses
 [ps3recomp](https://github.com/sp00nznet/ps3recomp) to translate PowerPC and
