@@ -65,7 +65,7 @@ def main():
             if build_id:
                 print("ELF build ID:", build_id[1], file=config)
             for line in (BUILD/"CMakeCache.txt").read_text().splitlines():
-                if line.startswith(("K3_OPT_", "K3_ZEN3_", "K3_SPU_", "CMAKE_BUILD_TYPE:")):
+                if line.startswith(("K3_OPT_", "K3_ZEN3_", "K3_SPU_", "K3_POST_COMPUTE:", "CMAKE_BUILD_TYPE:")):
                     print(line, file=config)
             for k,v in sorted(env.items()):
                 if k.startswith(("PS3_RSX_", "PS3_K3_", "PS3_SPU_", "SPU_INTERP_", "PS3RECOMP_VK_", "GCM_FIFO_", "K3_SAMPLE_", "PPU_WWATCH", "PS3_FTRACE_MEMORY")):
@@ -80,6 +80,8 @@ def main():
                     presses.append(int(line.split()[-1], 16))
                 if re.search(r"FATAL|CROSS-IMAGE|spu-depth|no free resident|SPU_ERR", line):
                     raise RuntimeError(f"runtime error: {line[:200]}")
+                if line.startswith(("[blur-", "[post-vk]", "[chain]", "[tile]")) and "mismatch" in line:
+                    raise RuntimeError(f"post verification failed: {line[:200]}")
         if args.botzone and presses != [0x0040] * 3 + [0x4000] * 3:
             raise RuntimeError(f"Botzone input incomplete: {presses}")
         with (cap/"frame.ftrace").open() as trace:

@@ -1,5 +1,59 @@
 # Post-processing on Linux
 
+## Fast screening and repeated rows (base `a49ac85`)
+
+Run `python3 tests/compute_replay.py --quick build/vk-loops horizontal_blur vertical_blur`
+to check one captured state per available loop against both Vulkan and
+native execution without booting the game. Missing loops are reported.
+Dispatch timings include synchronization but exclude host copies. This
+screen cannot validate inter-job reuse, multi-row state or frame pacing.
+Drop `--quick` for full replay. Use a warm 40-interval campaign for
+integration screening before scheduling longer reversed pairs or Botzone.
+
+With the compute build, `PS3_K3_BLUR_REPEAT=verify` checks identical
+interior input windows against native row outputs. `=1` copies repeated
+rows after eight checks per site. The first five and last four rows run
+natively. Default off; unset both `PS3_K3_POST_VK` and
+`PS3_K3_BLUR_REPEAT` for the reference. `blurrepeat-check` and
+`blurrepeat-bot` (40 intervals each) reported no row mismatch, covering
+six sites in campaign and all eight in Botzone.
+
+Warm campaign with isolated HDDs, CPU sampling, same shader seed. Each
+series ran forward and then in reverse. H/V are worker CPU ms per flip.
+
+| Series / mode | Intervals | Flips/s / low | Mean/p95/p99/max ms | H/V | Unlock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| blurflat-a native | 200 | 7.530/5.93 | 132.79/157.71/165.16/169.50 | 2.34/3.24 | 23.93 |
+| blurflat-b repeat | 200 | 7.573/5.85 | 132.05/161.31/168.44/172.53 | 2.08/2.66 | 22.96 |
+| blurflat-c repeat + paired | 200 | 7.567/5.72 | 132.16/161.98/171.45/175.69 | 2.76/2.40 | 23.64 |
+| blurgroup-a native | 300 | 7.690/5.80 | 130.03/154.86/168.91/176.19 | 2.34/3.20 | 30.21 |
+| blurgroup-b repeat | 300 | 7.622/5.66 | 131.20/159.09/168.57/185.49 | 2.13/2.69 | 29.68 |
+| blurgroup-c repeat + pairs of two | 300 | 7.611/5.53 | 131.38/159.34/170.50/186.19 | 2.58/2.73 | 30.31 |
+| blurgroup-d repeat + pairs of four | 300 | 7.648/5.79 | 130.76/160.10/171.68/173.90 | 2.44/2.92 | 30.41 |
+
+Grouping delayed publication: only 195 and 215 of the first 2,048
+requests reused output in the four-way runs. Removed grouping after
+`blurgroup-test` (40 Botzone intervals) and the campaign comparison.
+Repeated rows saved local CPU but did not consistently improve frame time.
+
+`blurplay` used the same A/B/C modes as `blurflat` in offline Botzone,
+100 intervals per run, ABCCBA. All six route images showed deployment,
+but viewpoints differed and draws ranged from 1,016 to 1,571 per flip.
+Treat these as coverage, not evidence for promotion.
+
+| Mode | Flips/s / low | Mean/p95/p99/max ms | H/V CPU | Worker CPU/queue | FIFO wall/CPU/link | Graphics/busy | Submit/fence/NV0039 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a | 7.428/1.60 | 134.62/151.82/188.95/1054.57 | 2.12/3.01 | 689.38/12.24 | 51.99/40.95/77.70 | 9.93/12.7% | 2.59/10.94/1.27 |
+| b | 7.374/3.32 | 135.60/159.81/199.28/366.20 | 1.83/2.30 | 722.33/13.03 | 58.43/47.04/72.30 | 10.18/13.3% | 2.73/11.21/1.32 |
+| c | 7.400/1.64 | 135.13/150.21/181.36/928.60 | 1.95/1.77 | 661.57/10.53 | 48.19/37.56/82.09 | 9.62/13.4% | 2.42/10.60/1.25 |
+
+The longest intervals in a1 and c2 included 957.84 and 851.98 ms
+of link wait with unidentified writers and no major fault delta.
+The eight-loop quick blur replay passed in 1.96 s. Eight other quick
+checks passed across MLAA, motion and DoF; this fixture directory lacked
+motion 5370 and DoF 5390. Individual synchronous dispatches exceeded
+native time in all 16 samples, even before copies.
+
 ## Asynchronous paired blur
 
 Use `PS3_K3_POST_VK=verify-blur PS3_K3_BLUR_CHAIN=1` for differential

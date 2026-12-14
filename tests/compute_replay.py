@@ -1,5 +1,6 @@
 """Replay captured post loops on Vulkan, outside the game."""
 from pathlib import Path
+import argparse
 import os
 import re
 import subprocess
@@ -14,7 +15,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 from post_compute import shader, independent, blur_batch
 
 if __name__ == "__main__":
-    directory = Path(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("jobs", nargs="*")
+    parser.add_argument("--quick", action="store_true",
+                        help="screen one captured state per loop, reporting missing fixtures")
+    args = parser.parse_args()
+    directory = args.directory
     count = 0
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
         binary = Path(tmp) / "replay"
@@ -24,7 +31,7 @@ if __name__ == "__main__":
         policy = ROOT / "generated/policy"
         sdk = ROOT / ".local/ps3recomp"
         kernels = Path(tmp) / "loops.inc"
-        jobs = sys.argv[2:] or ("upsample", "horizontal_blur", "vertical_blur")
+        jobs = args.jobs or ("upsample", "horizontal_blur", "vertical_blur")
         if "mlaa" in jobs:
             headers.append("-DK3_MLAA_KERNEL")
         if set(jobs) & {"depth_of_field", "motion_blur"}:
@@ -48,6 +55,12 @@ if __name__ == "__main__":
                         "-o", binary], check=True)
         for job in jobs:
             for pc in LOOPS[job]:
+                fixtures = sorted(directory.glob(f"{pc}-*.ls"))
+                if args.quick:
+                    if not fixtures:
+                        print(f"{job}:{pc}: no fixture, skipped", flush=True)
+                        continue
+                    fixtures = fixtures[:1]
                 comp = Path(tmp) / f"{pc}.comp"
                 spv = comp.with_suffix(".spv")
                 parallel = independent(job, pc)
@@ -57,7 +70,6 @@ if __name__ == "__main__":
                 comp.write_text(source)
                 subprocess.run(["glslangValidator", "-V", comp, "-o", spv], check=True)
                 subprocess.run(["spirv-val", spv], check=True)
-                fixtures = sorted(directory.glob(f"{pc}-*.ls"))
                 if fixtures:
                     masks = [int(i) for i in re.findall(r"uvec4 r(\d+) = uvec4\(s\d+_0,", source)]
                     groups = {}

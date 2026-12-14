@@ -23,6 +23,7 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
                       unsigned vertical, unsigned link, unsigned outer, unsigned pair)
 {
     static SPU_THREAD_LOCAL int mode = -1;
+    static SPU_THREAD_LOCAL int repeat;
     if (mode < 0) {
         const char* v = getenv("PS3_K3_POST_VK");
         const char* effect = getenv("PS3_K3_POST_EFFECT");
@@ -30,9 +31,12 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
                !strcmp(v,"verify-blur") ? 2 : !strcmp(v,"blur");
         const char* chain = getenv("PS3_K3_BLUR_CHAIN");
         if (mode && chain && !strcmp(chain,"1")) mode += 2;
+        const char* flat = getenv("PS3_K3_BLUR_REPEAT");
+        if (flat && (!effect || !strcmp(effect,K3_POST_EFFECT)))
+            repeat = !strcmp(flat,"verify") ? 2 : !strcmp(flat,"1");
     }
     u128* r = ctx->gpr;
-    if (!mode || r[0]._u32[0] != link || r[outer]._u32[0] != 1) return 0;
+    if ((!mode && !repeat) || r[0]._u32[0] != link || r[outer]._u32[0] != 1) return 0;
     unsigned done = __atomic_load_n(hits,__ATOMIC_RELAXED);
     if (done == UINT32_MAX) return 0;
     const unsigned height = r[84+vertical]._u32[0], stride = r[85+vertical]._u32[0];
@@ -64,6 +68,38 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
     }
     end += (height-1)*pitch;
     if (end > SPU_LS_SIZE || (src < dst+height*stride && dst < end)) return 0;
+    /* If the full input windows are identical under a one-row shift,
+     * all interior rows produce the same pixels. Keep four rows on each
+     * edge to cover vertical neighbors, speculative loads and live-outs. */
+    if (repeat && height >= 16) {
+        unsigned lo = src+4*pitch, hi = end-4*pitch;
+        if (!memcmp(ctx->ls+lo,ctx->ls+lo+pitch,hi-lo-pitch)) {
+            static unsigned repeats[8];
+            unsigned* samples = &repeats[2*pair+vertical];
+            unsigned checked = __atomic_load_n(samples,__ATOMIC_RELAXED);
+            int compare = repeat == 2 || checked < 8;
+            for (unsigned y=0;y<height;y++) {
+                if (y) blur_next(r,vertical,outer);
+                int copy = y>4 && y<height-4;
+                uint8_t* output = ctx->ls+dst+y*stride;
+                if (copy && !compare) {
+                    memcpy(output,ctx->ls+dst+4*stride,stride);
+                    continue;
+                }
+                if (y) prefix(ctx,r);
+                reference(r,ctx->ls);
+                if (copy && memcmp(output,ctx->ls+dst+4*stride,stride)) {
+                    fprintf(stderr,"[blur-repeat] mismatch %s\n",pc);
+                    __atomic_store_n(hits,UINT32_MAX,__ATOMIC_RELAXED);
+                }
+            }
+            unsigned total = __atomic_add_fetch(samples,1,__ATOMIC_RELAXED);
+            if (!(total&(total-1)) || total==9)
+                fprintf(stderr,"[blur-repeat] %s %s count=%u\n",pc,compare?"matched":"used",total);
+            return 1;
+        }
+    }
+    if (!mode) return 0;
     const uint32_t ranges[][3] = {{src,end-src,0},{vertical ? 0x5de0 : 0x6350,0xb0,0},
                                   {dst,height*stride,1}};
     int verify = mode == 2 || done < 8;
