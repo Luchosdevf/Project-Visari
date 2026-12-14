@@ -72,7 +72,7 @@ def main():
             if build_id:
                 print("ELF build ID:", build_id[1], file=config)
             for line in (BUILD/"CMakeCache.txt").read_text().splitlines():
-                if line.startswith(("K3_OPT_", "K3_ZEN3_", "K3_SPU_", "K3_POST_COMPUTE:", "CMAKE_BUILD_TYPE:")):
+                if line.startswith(("K3_OPT_", "K3_ZEN3_", "K3_SPU_", "K3_PB_SELECTORS:", "K3_POST_COMPUTE:", "CMAKE_BUILD_TYPE:")):
                     print(line, file=config)
             for k,v in sorted(env.items()):
                 if k.startswith(("PS3_RSX_", "PS3_K3_", "PS3_SPU_", "SPU_INTERP_", "PS3RECOMP_VK_", "GCM_FIFO_", "K3_SAMPLE_", "PPU_WWATCH", "PPU_RWATCH", "PS3_FTRACE_MEMORY")):

@@ -57,6 +57,11 @@ if(K3_ZEN3_GEOMETRY)
     if(K3_ZEN3_PB)
         set_property(SOURCE "${SPU_DIR}/k3_wws_0111cc80/spu_recomp.c" APPEND PROPERTY
                      COMPILE_OPTIONS -march=znver3)
+        option(K3_PB_SELECTORS "Use precomputed PB.Geometry byte selectors" ${K3_NATIVE_5600G})
+        if(K3_PB_SELECTORS)
+            set_property(SOURCE "${SPU_DIR}/k3_wws_0111cc80/spu_recomp.c" APPEND PROPERTY
+                         COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/src/policy/pb_selectors.h")
+        endif()
     endif()
     set(K3_GEOMETRY_JOBS ${K3_CAMPAIGN_SPU_JOBS})
     list(FILTER K3_GEOMETRY_JOBS INCLUDE REGEX "/k3_wws_(01031280|01039000|01041100|0104e880|01059680|010e4380|010f2180|01100f00|01104a00|01140f00|01191700|011cc280|skinning)/")

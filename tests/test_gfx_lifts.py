@@ -23,10 +23,13 @@ extra_wws = [(offset, end, None) for name, offset, base, end in JOBS
                         "k3_wws_01204800", "k3_wws_0111cc80"}]
 simd_jobs = {"k3_wws_01104a00", "k3_wws_011cc280"}
 simd_source = ['#include "fi_vector.h"', '#include "geometry_simd.h"']
+pb_source = ['#include "pb_selectors.h"']
 for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
     name = f"k3_wws_{offset+0x10000:08x}"
     text = (port / "generated/policy" / name / "spu_recomp.c").read_text()
     output = simd_source if name in simd_jobs else source
+    if name == "k3_wws_0111cc80":
+        output = pb_source
     for addr, body in re.findall(r"void \w+_func_([0-9A-F]+)\(spu_context\* ctx\) \{\n(.*?)\n\}", text, re.S):
         if not body.strip().endswith("SPU_RET(ctx);") or re.search(
                 "goto|if |wrch|rdch|drain_call|trampoline|loc_|stop|rchcnt|indirect|k3_post_trace", body):
@@ -43,6 +46,8 @@ for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
 # Apply the geometry overrides once, after the interpreter and other leaves.
 source.extend(simd_source)
 source.extend(f"#undef spu_{op}" for op in ("rotqby", "shlqby", "rotqmby", "mpya", "fi"))
+source.extend(pb_source)
+source.extend(["#undef spu_rotqby", "#undef spu_cwd"])
 
 source.append("""
 static const struct {
@@ -55,6 +60,18 @@ static uint32_t rnd(void) {
     seed ^= seed<<13; seed ^= seed>>17; seed ^= seed<<5; return seed;
 }
 int main(void) {
+    for (unsigned i=0; i<16; ++i) {
+        u128 a, b = {0};
+        for (unsigned j=0; j<16; ++j) a._u8[j] = j;
+        b._u32[0] = 0xfffffff0u | i;
+        u128 actual = pb_rotate(a,b), expected = spu_rotqby_ref(a,b);
+        if (memcmp(&actual,&expected,sizeof actual)) return 1;
+        for (int offset=-64; offset<64; ++offset) {
+            actual = pb_cwd(b,offset);
+            expected = spu_cwd_ref(b,offset);
+            if (memcmp(&actual,&expected,sizeof actual)) return 1;
+        }
+    }
     ref.ls = ref.ls_store;
     ref.host_depth = 1;
     for (unsigned i=0;i<SPU_LS_SIZE;i++) ref.ls[i] = rnd();

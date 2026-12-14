@@ -1,5 +1,60 @@
 # Campaign and Botzone measurement notes
 
+## FIFO producers with bounded reports (base `00443b4`)
+
+All series: warm FXAA campaign, isolated QA HDD0, temporary HDD1,
+`--launcher-aa --prime build/bot-nav/spirv --cpu`, 100 intervals per run.
+In `repq-native-14`, 67/69 matched geometry waits exposed 6.43 ms of
+production and 3.54 ms queued vs 0.13 ms in the final writer body per
+interval. Unlock waited a median 13.27 ms before selection vs 9 µs from
+entry to PUT. Target the upstream work, not the actual stores.
+
+`K3_PB_SELECTORS` replaces PB.Geometry variable byte rotates and aligned
+word insertion masks with constant tables. No change to dispatch, DMA,
+labels or synchronization. `fifo-pb` BAAB (unused Skinning trial compiled
+but disabled), then `fifo-isolate` ABBA after removing that trial. A is
+OFF, B ON. Compare within each build series. Timings in ms/interval.
+
+| Series | PB CPU A → B | Mean/p95/p99 A → B | Low A → B | Flips/s A → B |
+| --- | --- | --- | --- | --- |
+| fifo-pb | 20.76 → 14.71 | 113.28/135.78/140.16 → 107.25/127.98/139.37 | 7.07 → 6.48 | 8.827 → 9.324 |
+| fifo-isolate | 19.75 → 14.51 | 108.73/127.16/135.94 → 108.65/129.72/137.54 | 6.74 → 7.14 | 9.197 → 9.204 |
+
+Across 400 intervals each, worker CPU/queue 675.41/64.59 → 660.77/54.84,
+PB selection CPU 20.26 → 14.61, FIFO wall/CPU/link 85.66/65.43/21.78 →
+83.32/63.69/21.42, submit/fence/NV0039 3.63/18.83/1.65 → 3.51/18.53/1.59.
+Skinning links 7.17 → 6.11 and LightProbes 5.27 → 4.82, but Unlock
+8.97 → 9.87. GPU 19.97/25.0% → 19.78/24.9%, 1520 draws, staging
+18.71 → 18.72 MiB, feedback/depth unchanged at 95.34/25.69 MiB.
+Mean/p95/p99/max 111.01/133.20/140.16/151.48 → 107.95/129.17/139.37/168.87,
+low 6.90 → 6.79. Retained 14 major fault samples in `fifo-pb-13`;
+the worst frame hit shader library page waits. No lost traces or CPU
+samples. No major faults in the isolated series. Enable on native 5600G
+for repeatable CPU reduction, not a repeatable throughput claim. All 16
+rotate selectors, 2,048 CWD cases and 33,792 leaf comparisons passed;
+CTest 3/3. With default configuration `fifo-pbwake-d1/d4` measured
+14.41/14.28 PB CPU ms.
+
+Other trials:
+
+* `fifo-skin` ABBA, guarded fixed SHUFB selectors in 53F8/5868/5D48:
+  eight offline states each matched, 2,048 randomized GPR/LS comparisons
+  passed. Skinning CPU 33.82 → 31.19, mean/p95/p99 113.21/140.50/153.99
+  → 108.68/129.22/136.91. Control 04 had a 222.38 ms frame and one major
+  fault in a different interval. `fifo-cross-10-0` failed before the
+  campaign marker, cause unknown. Retry order 10/00/11/11/00/10 (fixed
+  selectors, post wake): 00 → 10 reduced Skinning CPU 33.51 → 31.39 but
+  107.58/126.09/130.31 → 108.48/127.01/134.28; 11 gave
+  108.22/126.41/131.83. Removed the selector trial.
+* With PB selectors enabled, `fifo-pbwake` ABBA then `fifo-pbrev` BAAB
+  compared default vs `PS3_K3_POST_WAKE=1`. First series median post-PUT
+  delay 1.90–2.19 → 0.022 ms. Mean 106.73 → 105.68 then 107.04 → 107.34.
+  Pooled mean/p95/p99/max 106.89/125.61/134.21/147.73 →
+  106.51/125.63/132.11/138.10, 9.355 → 9.389 flips/s, low 7.19 → 7.37.
+  One major fault sample in `fifo-pbrev-d2`. Unlock 9.34 → 8.25 but
+  total link wait 19.73 → 20.18. Keep wake optional. Investigate work
+  preceding Unlock selection, especially overlapping Upsample jobs.
+
 ## Linux Vulkan report default (base `02acd7a`)
 
 Enable bounded reports to reduce per-report submissions, based on the

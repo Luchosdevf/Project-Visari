@@ -81,7 +81,9 @@ each report. Report timing and all consumers are not fully verified.
 The default build uses SSE4.1 in SPU translation units. On a native Ryzen 5
 5600G build, CMake also selects Zen 3 for certain post-processing and geometry
 jobs. With geometry tuning enabled, `-DK3_ZEN3_PB=OFF` restores the
-reference compiler flags for the PB.Geometry producer alone. Use
+reference compiler flags for the PB.Geometry producer alone.
+`-DK3_PB_SELECTORS=OFF` keeps Zen 3 tuning but restores the original
+ROTQBY and CWD helpers for that producer. Use
 `-DK3_GFX_BYTES=OFF` to disable SIMD byte moves for WWS 01104A00,
 `-DK3_GFX_CC280=OFF` for the original byte moves and interpolation
 in WWS 011CC280, or
