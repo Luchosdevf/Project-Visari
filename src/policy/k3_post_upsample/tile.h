@@ -97,6 +97,10 @@ static tile_check tile_begin(spu_context* ctx)
     if (mode < 0) {
         const char* v = getenv("PS3_K3_UPSAMPLE_VK");
         mode = !v ? 0 : !strcmp(v, "verify") ? 2 : !strcmp(v, "1");
+#ifdef K3_CHAIN_COMPUTE
+        const char* fuse = getenv("PS3_K3_CHAIN");
+        if (mode && fuse && !strcmp(fuse,"1")) mode = mode == 1 ? 7 : 8;
+#endif
         const char* cpu = getenv("PS3_K3_UPSAMPLE_TILE");
         if (!mode && cpu) mode = !strcmp(cpu, "verify") ? 4 : !strcmp(cpu, "1") ? 3 : 0;
 #ifdef K3_SCENE_COMPUTE
@@ -138,13 +142,19 @@ static tile_check tile_begin(spu_context* ctx)
         if (memcmp(ctx->ls + offsets[i], masks[i], 16)) return none;
     unsigned rows = pairs - 1;
     int index = -1;
+#ifdef K3_CHAIN_COMPUTE
+    if (mode >= 7 && (bpp != 4 || pairs != 30 || !chain_begin(ctx,src,dst,mode == 7)))
+        return none;
+#endif
 #ifdef K3_SCENE_COMPUTE
     if (mode == 5) {
         if (bpp != 4 || pairs != 30 || (index = scene_index(ctx)) < 0) return none;
     }
 #endif
     unsigned char* target = !(mode & 1) ? tile_expected : ctx->ls + dst;
-    if (mode >= 3) {
+    if (mode == 7) {
+        // The GPU already supplied the prefix; retain the lifted last pair.
+    } else if (mode >= 3) {
         if (bpp == 4) tile_rgba8(ctx->ls + src, target, rows);
         else tile_rgba16(ctx->ls + src, target, rows);
     }
