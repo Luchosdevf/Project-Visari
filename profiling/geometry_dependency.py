@@ -7,6 +7,7 @@ from post_dependency import GFX_BODIES
 
 GFX = 0x11118D80
 JOBS = (0x42EC5602, 0x43188602)
+PB = 0x422A7E02
 
 
 def analyze(root, frames):
@@ -15,11 +16,15 @@ def analyze(root, frames):
     pubs, loads, queues, dispatch = (defaultdict(list) for _ in range(4))
     claims = {}
     calls = defaultdict(list)
+    pb_jobs = defaultdict(list)
     dependencies = []
     with (root / "frame.ftrace").open() as f:
-        print(root, next(f).strip())
+        header = next(f).strip()
+        if not header.endswith("dropped=0"):
+            raise ValueError(f"Incomplete trace: {root}")
+        print(root, header)
         for line in f:
-            if line.partition(" ")[0] not in {"8", "17", "18", "20", "22", "23", "26", "28", "32"}:
+            if line.partition(" ")[0] not in {"8", "17", "18", "20", "22", "23", "26", "28", "31", "32"}:
                 continue
             kind, worker, a, b, t, end = line.split()
             t, end, w, a, b = float(t), float(end), int(worker), int(a, 16), int(b, 16)
@@ -39,9 +44,11 @@ def analyze(root, frames):
                 queues[a, b].append((t, w))
             elif kind == "18":
                 dispatch[w].append((end, a, b))
+            elif kind == "31" and a == PB:
+                pb_jobs[w].append((t, end, b))
             elif kind == "32" and a in GFX_BODIES:
                 calls[w].append((t, end, a, b))
-    for table in (pubs, loads, queues, dispatch, calls):
+    for table in (pubs, loads, queues, dispatch, calls, pb_jobs):
         for series in table.values():
             series.sort()
     flips = sorted(set(flips))
@@ -55,7 +62,12 @@ def analyze(root, frames):
                 cpu[sig] += us
     for sig, us in cpu.most_common(12):
         print(f"{sig:08x}: {counts[sig]} calls, {us/frames/1000:.3f} CPU ms/frame")
+    samples = [us for lane in pb_jobs.values() for t,end,us in lane
+               if flips[0] <= t <= end <= flips[frames] and us != 0xffffffff]
+    if samples:
+        print(f"PB selection intervals: {len(samples)}, {sum(samples)/frames/1000:.3f} CPU ms/frame")
     totals, sources, preceding = Counter(), Counter(), Counter()
+    producer_time = Counter()
     # Union observations across workers. Seeing a barrier elsewhere on the
     # same list is not proof that it blocked this particular descriptor.
     merged = []
@@ -92,6 +104,17 @@ def analyze(root, frames):
         if k < 0 or selected - q[k][0] > 250000:
             continue
         queued, producer = q[k]
+        if queued > lo:
+            # PB enqueue records encode worker + 1. A worker ID alone is
+            # insufficient: require a measured interval spanning the commit.
+            lane = pb_jobs.get(producer - 1, ())
+            idx = bisect_right(lane, (queued, float("inf"))) - 1
+            if producer and idx >= 0 and queued <= lane[idx][1]:
+                begin = max(lo, lane[idx][0])
+                producer_time["before PB"] += begin - lo
+                producer_time["PB to enqueue"] += queued - begin
+            else:
+                producer_time["unresolved"] += queued - lo
         # An earlier dispatch is not evidence that the worker was still busy.
         # Count only measured bodies intersecting the exposed queue wait.
         start = max(lo, queued)
@@ -121,6 +144,7 @@ def analyze(root, frames):
     print("Matched", matched, "/", found, "geometry parks")
     for group in (totals, sources):
         print("ms/frame", {k: round(v / frames / 1000, 3) for k, v in group.items()})
+    print("Producer split (ms/frame)", {k: round(v/frames/1000, 3) for k,v in producer_time.items()})
     print("Previous job on claimant (queue µs, unclipped)", preceding.most_common(6))
     print("Queue windows (ms/frame)", {s: round(t/frames/1000, 3) for s,t in progress.items()},
           "overlap with observed gfx dependencies", round(barrier/frames/1000, 3))

@@ -187,7 +187,7 @@ void k3_post_trace_return(const spu_context* ctx, uint32_t signature)
             ctx->pc = target;
             ctx->host_depth++;
             if (signature && (list == 0x11114C00u ||
-                              signature == 0x43188602u || signature == 0x42ec5602u ||
+                              signature == 0x43188602u || signature == 0x42ec5602u || signature == 0x422a7e02u ||
                               signature == 0x431b3802u || signature == 0x4376be02u ||
                               signature == 0x43e33602u || signature == 0x43ce2202u ||
                               signature == 0x4358da02u || signature == 0x438abc02u ||

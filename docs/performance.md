@@ -1,5 +1,41 @@
 # Campaign and Botzone measurement notes
 
+## PB.Geometry producer (base `09527dc`)
+
+`python3 profiling/geometry_dependency.py 100 build/captures/pbg-default`
+splits matched link waits at PB selection and descriptor publication.
+Event 31 covers selection to next selection, not pure body time (event 32).
+Require a spanning interval on the enqueue worker; older captures without
+PB timing report unresolved time. The first analysis of `pbg-a1` looked
+for event 32 and was corrected offline. A link's final writer is not
+necessarily responsible for the entire stall.
+
+Tested `-DK3_ZEN3_PB=OFF` (A) versus `ON` (B), changing only compiler
+target for the producer, retaining runtime AVX2 helpers and FP contraction
+off. Warm isolated campaign, launcher FXAA, CPU samples, temporary HDD1,
+same shader seed. `pbg-a1/b1/b2/a2` (40 each) gave 8.212 → 8.478 flips/s,
+121.78/137.19/142.33 → 117.95/134.85/146.51 ms mean/p95/p99; low
+7.03 → 6.83. Each p99 was one maximum. Longer BAAB (`pbg-b3/a3/a4/b4`,
+100 each) covered more draws; compare only within the series.
+
+| Mode | Flips/s / low | Mean/p95/p99/max ms | FIFO wall/CPU/link | Worker CPU/queue | GPU ms/busy | Draws | Submit/fence/NV0039 | Presents |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 7.960/6.03 | 125.63/149.87/159.59/166.49 | 96.75/71.06/25.81 | 743.04/51.37 | 20.10/24.3% | 1521 | 7.18/25.73/1.63 | 315 |
+| B | 8.103/6.49 | 123.41/146.65/150.88/157.20 | 95.99/69.58/24.44 | 734.67/56.57 | 20.19/24.7% | 1522 | 7.29/26.12/1.65 | 312 |
+| Default, 100 | 8.169/6.25 | 122.42/151.96/158.22/159.93 | 94.35/68.33/24.64 | 721.91/51.61 | 20.06/24.7% | 1519 | 7.17/25.99/1.62 | 165 |
+
+Matched 203/213 A and 196/202 B geometry parks. Producer/queue/final
+body exposure was 10.41/5.63/0.18 → 9.70/5.32/0.15 ms per frame.
+PB selection CPU per complete interval fell from 21.29 to 20.55 ms.
+Worker queue and fence time increased; the faster mean held in all four
+pairs, but tail gains varied. No dropped traces, major fault samples or
+≥90 ms parks. A local differential replay of 1,721 straight-line
+register/LS fragments (32 random states each) matched all GPR and LS
+bytes; this excludes channels, control flow and full-scene visual checks.
+CTest 3/3. Enabled under geometry tuning on native 5600G builds;
+`pbg-default` cleared the CMake override. Next isolate the pre-selection
+delay and queue backlog without changing publication order.
+
 Interactive measurements count host presentations, including repeats.
 The headless tables instead count **decoded RSX flips** in instrumented,
 headless Vulkan runs on the [test machine](../README.md#test-environment).

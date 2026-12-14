@@ -9,6 +9,7 @@ import sys
 UNLOCK = 0x4226AC02
 POST = 0x11114C00
 GFX_BODIES = {
+    0x422A7E02: "PB.Geometry",
     0x43188602: "Skinning",
     0x42EC5602: "LightProbes",
     0x431B3802: "WWS 01104A00",

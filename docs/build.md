@@ -70,7 +70,9 @@ The header directory must contain `vulkan/vulkan.h`, not just the file
 
 The default build uses SSE4.1 in SPU translation units. On a native Ryzen 5
 5600G build, CMake also selects Zen 3 for certain post-processing and geometry
-jobs. Disable both `-DK3_ZEN3_POST=OFF` and `-DK3_ZEN3_GEOMETRY=OFF` for the
+jobs. With geometry tuning enabled, `-DK3_ZEN3_PB=OFF` restores the
+reference compiler flags for the PB.Geometry producer alone.
+Disable both `-DK3_ZEN3_POST=OFF` and `-DK3_ZEN3_GEOMETRY=OFF` for the
 non-Zen-specific path. Do not transfer a `-march=znver3` binary to an
 incompatible machine. No minimum CPU or RAM specification has been validated.
 
