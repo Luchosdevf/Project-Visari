@@ -1,0 +1,154 @@
+--- a/include/ps3emu/ps3_ftrace.h
++++ b/include/ps3emu/ps3_ftrace.h
+@@ -81,6 +81,10 @@
+     PS3_FT_RANGE_ATOMIC = 38, /* Committed SPU line, who = LS overlay word, a = EA, b = bytes */
+     PS3_FT_WATCH_PPU32 = 39, /* Watched store attempt: who = guest LR, a = EA, b = value */
+     PS3_FT_WATCH_HLE32 = 40, /* Inline HLE store attempt: a = EA, b = value */
++    PS3_FT_REPORT_MAIN = 41, /* who = report type, a = EA, b = FIFO offset; publication span */
++    PS3_FT_WATCH_READ = 42, /* PPU_RWATCH scalar access: who = guest LR, a = EA, b = width */
++    PS3_FT_RANGE_COLOR = 43, /* Guest row write: who = format, a = EA, b = bytes */
++    PS3_FT_RANGE_DEPTH = 44, /* Guest row write: who = bytes per pixel, a = EA, b = bytes */
+ };
+ 
+ enum ps3_ft_spu_async_stage {
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1338,7 +1338,8 @@
+         const u32 in = nv0039_row_ea(src_dma, (u32)src, bytes);
+         const u32 out = nv0039_row_ea(dst_dma, (u32)dst, bytes);
+         if (in && out) {
+-            const uint64_t begin = ps3_ft_memory_enabled() && ps3_ft_intersects(out, bytes)
++            const uint64_t begin = ps3_ft_memory_enabled() &&
++                (ps3_ft_intersects(out, bytes) || ps3_ft_intersects(in, bytes))
+                 ? ps3_ft_now() : 0;
+             gcm_row_copy(out, in, bytes);
+             if (begin) ps3_ft_span(PS3_FT_RANGE_COPY, in, out, bytes, begin, ps3_ft_now());
+@@ -2678,10 +2679,14 @@
+                             /* CellGcmReportData, big-endian: u64 timer, u32 value, u32 padding. */
+                             const u32 rea = gcm_io2ea(off);
+                             if (rea) {
++                                const uint64_t start = ps3_ft_memory_enabled() &&
++                                    ps3_ft_intersects(rea, 16) ? ps3_ft_now() : 0;
+                                 vm_write32(rea, (u32)(ts >> 32));
+                                 vm_write32(rea + 4u, (u32)ts);
+                                 vm_write32(rea + 8u, val);
+                                 vm_write32(rea + 12u, 0u);
++                                if (start) ps3_ft_span(PS3_FT_REPORT_MAIN, v >> 24, rea,
++                                                       s_fifo_getoff, start, ps3_ft_now());
+                             } else { static int un = 0; if (PS3_LOG_FIRST(un, 4)) printf("[GET_REPORT] main-memory offset 0x%X is not IO-mapped%c", off, 10); }
+                         } else if (idx < CELL_GCM_MAX_REPORT_COUNT) {
+                             s_report_data[idx].timestamp = ts;
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -844,9 +844,12 @@
+                         " %u non-zero pixels\n", s->location, offset, bytes / 4u, h, s->offset, bpp, x, y,
+                 eng_nonzero_pixels(rows, n * h, bpp));
+     const int rgba = rsx_texture_argb_is_rgba();
++    const int watch = ps3_ft_memory_enabled() && !s_guest_reader;
+     for (u32 r = 0; r < h; r++) {
+         u8* dst = (u8*)eng_guest_ptr(NULL, s->location, offset + r * s->pitch, bytes);
+         if (!dst) return 0;
++        const u32 ea = watch ? (u32)(dst - vm_base) : 0;
++        const uint64_t start = watch && ps3_ft_intersects(ea, bytes) ? ps3_ft_now() : 0;
+         u8* src = rows + (size_t)r * n * bpp;
+         if (s->fmt == RSX_BE_FMT_R32F) {
+             /* One big-endian float, not four ARGB components. Preserve
+@@ -866,11 +869,13 @@
+         } else if (!rgba) {
+             if (g.vector_readback && !skip && bytes == n * 4u) {
+                 eng_row_convert(dst, src, n, 0, 1);
++                if (start) ps3_ft_span(PS3_FT_RANGE_COLOR, s->fmt, ea, bytes, start, ps3_ft_now());
+                 continue;
+             }
+             eng_row_convert(src, src, n, 0, 1);   /* in place: one pixel per load/store */
+         }
+         memcpy(dst, src + skip, bytes);
++        if (start) ps3_ft_span(PS3_FT_RANGE_COLOR, s->fmt, ea, bytes, start, ps3_ft_now());
+     }
+     return 1;
+ }
+@@ -1599,9 +1604,12 @@
+     const u32 w = job->w, h = job->h, bpp = job->bpp;
+     rsx_profile_end(RSX_PROFILE_DEPTH_READBACK, w*h*4, job->read_start);
+     const uint64_t pack_start = rsx_profile_start();
++    const int watch = ps3_ft_memory_enabled() && !s_guest_reader;
+     for (u32 r = 0; r < h; r++) {
+         u8* dst = (u8*)eng_guest_ptr(NULL, z->location, z->offset + r * z->pitch, w * bpp);
+         if (!dst) return -1;
++        const u32 ea = watch ? (u32)(dst - vm_base) : 0;
++        const uint64_t start = watch && ps3_ft_intersects(ea, w*bpp) ? ps3_ft_now() : 0;
+         const float* src = rows + (size_t)r * w;
+         u32 c = 0;
+ #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+@@ -1628,6 +1636,7 @@
+             }
+             dst += bpp;
+         }
++        if (start) ps3_ft_span(PS3_FT_RANGE_DEPTH, bpp, ea, w*bpp, start, ps3_ft_now());
+     }
+     rsx_profile_end(RSX_PROFILE_DEPTH_PACK, w*h*bpp, pack_start);
+     return 0;
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -1488,7 +1488,8 @@
+ /* PPU_RWATCH=<hex>[,len] -- see the note in vm_read8. */
+ static inline void ppu_rwatch_hit(uint32_t a, int width, void* ra)
+ {
+-    static int64_t s_lo = -2; static uint32_t s_len = 0x10;
++    static PPU_THREAD_LOCAL int64_t s_lo = -2;
++    static PPU_THREAD_LOCAL uint32_t s_len = 0x10;
+     if (s_lo == -2) {
+         const char* e = getenv("PPU_RWATCH");
+         s_lo = e ? (int64_t)strtoul(e, 0, 16) : -1;
+@@ -1497,8 +1498,14 @@
+         if (!s_len) s_len = 0x10;
+     }
+     if (s_lo < 0) return;
+-    if (a < (uint32_t)s_lo || a >= (uint32_t)s_lo + s_len) return;
+-    static unsigned long rn;
++    if ((uint64_t)a + width <= (uint32_t)s_lo || a >= (uint64_t)s_lo + s_len) return;
++    if (ps3_ft_memory_enabled() && ps3_ft_intersects(a, width)) {
++        const uint64_t now = ps3_ft_now();
++        ps3_ft_span(PS3_FT_WATCH_READ, g_active_ctx ? (uint32_t)g_active_ctx->lr : 0,
++                    a, width, now, now);
++    }
++    if (width > 4) return; /* The legacy text logger reads at most four bytes. */
++    static PPU_THREAD_LOCAL unsigned long rn;
+     if (++rn <= 24 || (rn % 4096) == 0) {
+         /* ...and the VALUE. PPU_WWATCH has always printed what was written;
+          * the read side printed only the address, so answering "what did it
+@@ -1733,6 +1740,7 @@
+       else { last=(uint32_t)a; n=0; } }
+     return __builtin_bswap32(v); }
+ uint64_t vm_read64(uint64_t a) { if (vm_oob((uint32_t)a,8)) return 0; vm_hotmap((uint32_t)a,8);
++    ppu_rwatch_hit((uint32_t)a, 8, __builtin_return_address(0));
+     if ((uint32_t)a < 0x10000u) ppu_null_read_report((uint32_t)a, 8, __builtin_return_address(0)); uint64_t v; memcpy(&v, vm_base + (uint32_t)a, 8);
+ #ifdef VM_SAMPLE_READS
+     { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read64 0x%08X\n", (uint32_t)a); }
+--- a/libs/video/tests/test_gcm_flip_stream.c
++++ b/libs/video/tests/test_gcm_flip_stream.c
+@@ -324,6 +324,24 @@
+     }
+     check(same,"4096 transform packets preserve dispatcher, counters and legacy mirror");
+ #endif
++    /* Two non-incrementing GET_REPORTs into adjacent MAIN slots, with
++     * different types. Check the guest byte layout, not the host mirror. */
++    const u32 reports = 0x14000, report_ea = gcm_io2ea(reports);
++    const u32 commands[] = { 0x40000 | 0x1A8, 0xFEED0001,
++        0x40000000 | (2u << 18) | 0x1800, 0x01000000 | reports, 0x02000000 | (reports + 16) };
++    memset(vm_base + report_ea - 1, 0xa5, 34);
++    for (u32 i = 0; i < sizeof commands / sizeof commands[0]; ++i)
++        vm_write32(gcm_io2ea(linear + i*4), commands[i]);
++    s_fifo_getoff = linear;
++    vm_write32(GCM_CONTROL_GUEST_ADDR, linear + sizeof commands);
++    cellGcm_rsx_process_fifo();
++    const u64 t0 = ((u64)vm_read32(report_ea) << 32) | vm_read32(report_ea + 4);
++    const u64 t1 = ((u64)vm_read32(report_ea + 16) << 32) | vm_read32(report_ea + 20);
++    check(t0 && t1 > t0 && vm_read32(report_ea + 8) == 0xffff &&
++          !vm_read32(report_ea + 12) && !vm_read32(report_ea + 24) &&
++          !vm_read32(report_ea + 28) && vm_base[report_ea-1] == 0xa5 &&
++          vm_base[report_ea+32] == 0xa5 && s_fifo_getoff == linear + sizeof commands,
++          "MAIN reports preserve timestamps, type, padding and adjacent bytes");
+     printf("[gcm_flip_stream] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
+     free(vm_base);
+     return fails ? 1 : 0;

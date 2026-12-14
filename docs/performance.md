@@ -1,5 +1,42 @@
 # Campaign and Botzone measurement notes
 
+## Vulkan feedback and report inventory (base `8e37a72`)
+
+Warm isolated FXAA campaign, `--launcher-aa --qa .local/qa --prime
+build/bot-nav/spirv --tmp-hdd1 --cpu`. `fbtrial` screened
+`PS3RECOMP_VK_BATCH_FEEDBACK` in order 012210 at 40 intervals per run.
+Mean ms for 0/1/2 were 114.74/113.62/118.63; mode 2 paid up to 94.66 ms
+aggregate runnable delay. No major fault samples. Retest `fbmain` in
+order 1001 at 100 each after rebuilding with diagnostic hooks inactive.
+
+| Mode | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 8.491/6.71 | 117.78/139.59/146.28/149.78 | 694.07/49.02 | 95.76/69.56/18.94 | 20.35/25.8% | 1519 | 7.21/26.37/1.72 |
+| 1 | 8.617/6.76 | 116.05/140.29/145.10/149.50 | 686.97/49.51 | 89.97/67.06/22.65 | 20.25/25.5% | 1520 | 6.12/22.77/1.59 |
+| fbdefault-d1 | 8.405/6.81 | 118.98/140.89/145.97/146.83 | 698.38/53.99 | 93.90/70.59/21.82 | 20.37/25.3% | 1520 | 6.33/23.08/1.69 |
+
+Mode 1 records ordered snapshots in the batch. Same 95.34 MiB feedback
+and 25.69 MiB depth readback per interval, 9.00 → 0.85 ms feedback wall,
+359 → 307 timed GPU batches. Some savings moved into link waits; p95
+slightly worse and the default run did not reproduce the mean gain.
+Enabled for the repeatable submission and fence reduction. No lost samples,
+major fault samples or ≥90 ms parks. Eight cold/warm Vulkan scenes matched
+exactly; six residency variants, GCM flip/transform/report tests and CTest
+passed. The earlier interactive tcache abort was detected during queue
+submission from a colour clear; no origin established by headless tests.
+
+Diagnostic `rep-watch` (12), `rep-map` (40) and `rep-full` (40):
+`PS3_FTRACE_MEMORY=11614000:11650400 PPU_RWATCH=11614000,0x3c400`
+for the last run, then `python3 profiling/report_edges.py 40 CAPTURE`.
+7,925 type-1 MAIN reports in 440 slots. First observed scalar reads
+(63 publications, LR 64874) were confined to timestamp slots, minimum
+771.62 µs. DMA GETs (5,936 publications, signature 43ce2202) read whole
+16-byte reports, minimum 74.35 ms. These probes cannot exclude direct
+pointers, vector accesses, concurrent writes or earlier consumers.
+`profiling/interp_inventory.py CAPTURE ELF` verifies sampled 16-byte sites
+against the pinned input. `rep-post` ranked 011EC280 first across the
+whole run including boot; this does not establish gameplay CPU share.
+
 ## SPU interpreter diagnostics (base `0053475`)
 
 `K3_SPU_TRACE_GATE` checks once per interpreter invocation whether any

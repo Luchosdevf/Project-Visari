@@ -1,5 +1,21 @@
 # Post-processing on Linux
 
+## Guest row producers (base `8e37a72`)
+
+`profiling/post_edges.py CAPTURE 12 --coverage --writers` also follows
+non-post SPU PUTs, NV0039, atomics and guest colour/depth rows, including
+pre-marker writes. Replaying `fxaa-dma` recovered 287,232 previously
+unclassified DoF bytes. The original mode reproduced 25,785,856 unknown
+bytes. `rep-post` added row tracing with the same address range, FXAA
+and `SPU_INTERP_STATS=1`. Of DoF's whole GETs, 24,523,776 bytes followed
+colour publication, 22,423,680 Upsample and 10,728,320 Motion Blur;
+1,007,312 remained unknown and 48,256 mixed. Motion Blur consumed
+17,134,208 bytes last tagged colour. Upsample consumed 42,624,000 last
+tagged NV0039. These are repeated reads. Colour includes R32F surfaces;
+tags do not prove producer identity across overlapping writes or exclude
+other readers. Preserve guest publication. Diagnostic only: 12 intervals,
+136.60/156.88/156.88 ms, 7.320 flips/s, zero lost events.
+
 ## Whole GET attribution (base `27887d2`)
 
 Use `PS3_FTRACE_MEMORY=12910400:13800000` with `campaign.py --launcher-aa

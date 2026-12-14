@@ -352,6 +352,8 @@ static void configure_k3_runtime()
     // Warm campaign A/B: reuse staging, batch vertex fetches, verify cached
     // SPU images against their full contents. Each has a "0" reference path.
     setenv("PS3RECOMP_VK_REUSE_READBACK", "1", 0);
+    // Record ordered colour snapshots in the current Vulkan draw batch.
+    setenv("PS3RECOMP_VK_BATCH_FEEDBACK", "1", 0);
     setenv("PS3_RSX_VERTEX_BATCH", "1", 0);
     setenv("PS3_SPU_IMAGE_CACHE", "1", 0);
 #endif

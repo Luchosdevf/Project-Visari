@@ -68,6 +68,10 @@ The header directory must contain `vulkan/vulkan.h`, not just the file
 
 ### CPU options
 
+Linux records Vulkan colour feedback copies with the draw batch. Use
+`PS3RECOMP_VK_BATCH_FEEDBACK=0` for synchronous snapshots or `2` to join
+the producer but wait before returning the snapshot.
+
 The default build uses SSE4.1 in SPU translation units. On a native Ryzen 5
 5600G build, CMake also selects Zen 3 for certain post-processing and geometry
 jobs. With geometry tuning enabled, `-DK3_ZEN3_PB=OFF` restores the
