@@ -16,6 +16,9 @@ confirmed visible detail (40 intervals, 7.505 RSX flips/s, 133.24 ms mean,
 155.21 ms p95, 167.92 ms p99, no dropped events). This is a correctness
 check, not a speedup claim.
 
+The default `PS3_K3_POST_MASK=0` omits MLAA, motion blur and DoF during
+PPU job construction. Set `PS3_K3_POST_MASK=7` to reproduce the original
+effects used in the historical measurements below. With DoF enabled,
 F4 cycles the radius used for the 36-tap depth-of-field gather. The setting
 is latched once per job; allow a complete new frame after a change. Compare
 the same static scene using distant geometry and close edges, not HUD text.
