@@ -94,6 +94,10 @@ __attribute__((constructor)) static void register_wws_overlays(void)
                                         overlays[i].end - overlays[i].base, overlays[i].image);
     }
     const char* kdtree = getenv("PS3_K3_KDTREE");
+#ifdef __linux__
+    /* Registered before main; an explicit 0 keeps the interpreted reference. */
+    if (!kdtree) kdtree = "1";
+#endif
     if (kdtree && strcmp(kdtree, "1") == 0) {
         const uint8_t* signature = k3_sig_kdtree;
         /* Gfx.Scene.KdTree from BCUS98234 1.00, EBOOT file offset 0x1196D80. */

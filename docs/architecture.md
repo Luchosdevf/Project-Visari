@@ -40,6 +40,12 @@ for 50 policy translation units. Compilation does not imply every overlay is act
 image. The dispatcher must recognize the currently resident image, not just
 an address that was valid before a DMA.
 
+Linux also registers `Gfx.Scene.KdTree` independently of this mask. Set
+`PS3_K3_KDTREE=0` before launch for the interpreted reference. With the Zen 3
+post kernels, `PS3_K3_UPSAMPLE_FIXED=1` selects precomputed permutations only
+after checking all selector bytes. A mismatch uses the dynamic path, as does
+`PS3_K3_UPSAMPLE_FIXED=0`.
+
 ### Maintaining local edits
 
 `src/hooks/*.hook` stores native adaptations without checking in the underlying

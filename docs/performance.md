@@ -252,6 +252,54 @@ with roughly one job per interval, but p95 rose in both pairs. Keep both
 jobs opt-in. Investigate `Gfx.Post.Unlock` waits in the slow campaign
 intervals, separately from driver residency.
 
+## Worker cost and wait displacement
+
+Starting at `0f28c2d`, retest candidates for lower CPU cost even when
+throughput is flat. `host_stalls.py` sums sampled Linux schedstat runtime
+and runnable delay across game threads in the flip window, prorating samples
+at the edges. These are estimates: short-lived tasks can be missed. Neither
+sum is wall time. `campaign_table.py` prints both, or `-` for older reports.
+
+Warm isolated campaign, `--qa .local/qa --prime build/bot-nav/spirv
+--tmp-hdd1 --cpu -n 150`, capture in tmpfs. Each `eff-` prefix below ran
+a1/b1/b2/a2 except `bundle` (b1/a1/a2/b2). `tree` also ran b3/a3/a4/b4.
+Use `python3 profiling/campaign_table.py --pool build/captures/eff-bundle-a[12]`
+and repeat with `b[12]`. Timing in ms per RSX interval, percentiles pooled.
+
+| Prefix | CPU/queue | Unlock | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU / draws | Mean/p95/p99/max | Flips/s / low |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tree-a | 779.64/47.29 | 31.12 | 90.94/66.99/36.50 | 6.63/24.15/1.45 | 18.47/1425 | 131.38/157.72/174.01/188.51 | 7.611/5.63 |
+| tree-b | 773.69/48.81 | 29.65 | 91.66/67.59/35.20 | 6.70/24.25/1.43 | 18.59/1422 | 130.59/156.50/167.01/185.16 | 7.657/5.73 |
+| poll-a | 773.40/43.97 | 30.77 | 91.04/67.20/35.45 | 6.66/24.10/1.45 | 18.51/1425 | 130.66/156.89/165.78/172.50 | 7.654/5.86 |
+| poll-b | 815.08/48.08 | 31.61 | 92.33/68.44/36.60 | 6.74/24.05/1.50 | 18.49/1425 | 132.96/156.53/162.78/179.07 | 7.521/5.75 |
+| up-a | 767.30/43.86 | 28.69 | 91.34/67.74/35.06 | 6.62/23.84/1.30 | 18.48/1426 | 130.19/156.82/168.91/173.28 | 7.681/5.82 |
+| up-b | 763.88/44.43 | 28.49 | 90.70/67.24/34.95 | 6.64/23.73/1.29 | 18.37/1425 | 129.46/156.59/165.87/174.46 | 7.725/5.85 |
+| wws-a | 787.87/44.34 | 29.13 | 90.81/67.46/36.64 | 6.51/23.54/1.31 | 18.36/1424 | 131.27/160.12/166.16/178.06 | 7.618/5.71 |
+| wws-b | 769.54/45.97 | 28.25 | 90.53/66.90/36.14 | 6.57/23.83/1.27 | 18.45/1426 | 130.54/156.70/164.36/183.50 | 7.660/5.84 |
+| bundle-a | 814.70/48.05 | 31.39 | 90.93/67.43/38.31 | 6.56/23.68/1.27 | 18.33/1424 | 133.24/161.25/170.06/174.46 | 7.505/5.78 |
+| bundle-b | 777.36/43.77 | 29.29 | 90.57/67.25/36.53 | 6.59/23.63/1.33 | 18.42/1425 | 130.97/161.46/168.38/178.73 | 7.635/5.76 |
+
+- `tree`: enable `PS3_K3_KDTREE` on Linux. CPU fell in three of four
+  current pairs and all four earlier `kd` pairs. Keep b1 in the totals:
+  it used 820.24 ms CPU and lost throughput. `poll` independently tested
+  `PS3_SPU_LOCK_POLL=1` against 0 on the previous defaults; reject it.
+- `up`: enable `PS3_K3_UPSAMPLE_FIXED` on top of KdTree. At 26,850 jobs
+  per run, Upsample CPU fell from 12.09/11.88 to 10.96/10.96. Verified 6,144
+  GPR/LS comparisons including altered selectors, 16 captured states and
+  22,752 WWS leaf comparisons. `wws` tested mask 279 against 263 on top of
+  both defaults. Keep 263: CPU rose in pair 1 and fence waits rose in both.
+- `bundle`: both switches explicitly 0 versus both unset. CPU fell by
+  5.95 and 68.75 ms; the high a2 baseline contributes most of the pooled
+  reduction. Queue, FIFO link and fence waits fell on average. GPU time
+  rose 0.09 ms, NV0039 0.06 ms; no consistent tail gain. No major faults
+  in up, wws or bundle. Tree and poll had 29 and 6 respectively. No lost
+  trace or CPU samples or FIFO parks ≥90 ms. Transfer sizes unavailable.
+- `eff-defaultbot-b1`: verified offline deployment with both defaults, 100
+  intervals at 7.350 flips/s, 136.06/156.74/163.34 ms, 5.50 low, one major
+  fault. No Botzone speedup inferred. Investigate worker variability before
+  enabling other kernels, particularly `01181E80`: reanalysis of `rowbuild`
+  shows higher aggregate CPU in both pairs despite lower body cost.
+
 ## Selected measurements
 
 ### SPU interpreter handoff, warm caches

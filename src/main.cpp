@@ -339,6 +339,8 @@ static void configure_k3_runtime()
     setenv("PS3_K3_DOF_OFFSETS", "1", 0);
     setenv("PS3_K3_MLAA_KERNEL", "1", 0);
     setenv("PS3_K3_BLEND_SIMD", "1", 0);
+    // Use constant shuffles only when every live selector byte matches.
+    setenv("PS3_K3_UPSAMPLE_FIXED", "1", 0);
     // Private-LS loop in WWS 01184580, compiled only with K3_ZEN3_POST.
     setenv("PS3_K3_POST_5A60", "1", 0);
     setenv("PS3_RSX_PROGRAM_CACHE", "1", 0);

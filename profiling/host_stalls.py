@@ -117,6 +117,22 @@ def sample(parent, capture, start, done):
         text.save(capture, major.rows if major else ())
 
 
+def scheduler_cost(samples, start, end, frames):
+    """Sum worker CPU and runqueue deltas, prorating only boundary samples."""
+    cpu = delayed = 0
+    for row in samples:
+        duration = int(row[7])
+        if duration <= 0:
+            continue
+        stop = float(row[0])
+        overlap = min(stop, end) - max(stop - duration / 1e6, start)
+        if overlap > 0:
+            fraction = min(1, overlap * 1e6 / duration)
+            cpu += int(row[5]) * fraction
+            delayed += int(row[6]) * fraction
+    return cpu / (1000 * frames), delayed / (1000 * frames)
+
+
 def report(root, frames=None):
     marker = float((root / "events.tsv").read_text().split()[0])
     samples = []
@@ -147,6 +163,11 @@ def report(root, frames=None):
     print("parks >=90/250/1000 ms", [sum(t >= cutoff for t in durations)
                                      for cutoff in (.09, .25, 1.)])
     if samples:
+        count = frames or len(flips) - 1
+        if count:
+            cpu, delay = scheduler_cost(samples, flips[0] + offset, end + offset, count)
+            print(f"Sampled schedstat CPU / runnable delay: {cpu:.2f} / {delay:.2f} "
+                  "aggregate ms/interval (overlapping workers)")
         samples = [s for s in samples if flips[0] <= float(s[0])-offset < end]
         print(len(samples), "campaign samples, major fault deltas", sum(int(s[4]) for s in samples),
               "blocked", Counter((s[1], s[3]) for s in samples if s[2]=="D").most_common(5))

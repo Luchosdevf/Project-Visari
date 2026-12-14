@@ -25,6 +25,7 @@ def row(root):
         lost, = extract((root/"cpu.txt").read_text(), r"^# workers=\d+ lost=(\d+)")
     parks = re.search(r"^parks >=90/250/1000 ms \[(\d+), (\d+), (\d+)\]", stalls, re.MULTILINE)
     busy = re.search(r"^GPU busy .*: ([\d.]+)%", profile, re.MULTILINE)
+    sched = re.search(r"^Sampled schedstat CPU / runnable delay: ([\d.]+) / ([\d.]+)", stalls, re.MULTILINE)
 
     def metric(name):
         return extract(profile, "^" + re.escape(name) + r"\s+([\d.]+)")[0]
@@ -35,7 +36,8 @@ def row(root):
             metric("Draw submissions/frame:"),
             "/".join(map(metric, ("vkSubmit (CPU wall)", "host fence wait", "NV0039 transfers"))),
             metric("present finish (wall)") + "/" + metric("Host presents"),
-            "/".join(parks.groups()) if parks else "-", f"{drops}/{lost}"]
+            "/".join(parks.groups()) if parks else "-", f"{drops}/{lost}",
+            "/".join(sched.groups()) if sched else "-"]
 
 
 def intervals(root):
@@ -81,7 +83,8 @@ if __name__ == "__main__":
     parser.add_argument("--pool", action="store_true", help="combine raw intervals for one variant")
     args = parser.parse_args()
     columns = ["Capture", "N", "Flips/s", "Mean/p95/p99", "1% low", "FIFO/CPU/link",
-               "GPU/busy", "Draws", "Submit/fence/NV0039", "Finish/presents", "≥90/250/1000", "Lost trace/CPU"]
+               "GPU/busy", "Draws", "Submit/fence/NV0039", "Finish/presents", "≥90/250/1000", "Lost trace/CPU",
+               "Worker CPU/queue ms"]
     for cells in [columns, ["---"] + ["---:"] * (len(columns)-1), *(row(p) for p in args.captures)]:
         print("| " + " | ".join(cells) + " |")
     if args.pool:
