@@ -1,5 +1,33 @@
 # Campaign and Botzone measurement notes
 
+## Geometry byte moves (base `2d39b49`)
+
+With Skinning conversions active, enable the existing geometry SIMD
+helpers for WWS 01104A00 only. Its lift contains 2,310 variable byte
+rotates. `-DK3_GFX_BYTES=OFF` restores the reference under geometry
+tuning. Regenerated the overlay from the verified input, checked the
+pre-hook digest and applied the hook. `tests/test_gfx_lifts.py` applies
+the overrides only to the affected leaves, after the interpreter:
+30,624 comparisons across 957 leaves total. CTest 3/3.
+
+Warm isolated FXAA campaign, CPU sampling, same populated shader seed.
+`gfxbytes-a1/b2/b3/a4` (40 each): 8.260 → 8.280 flips/s, mean/p95/p99
+121.07/139.22/149.02 → 120.78/143.92/146.44 ms, 1% low 6.71 → 6.83.
+Job CPU dropped from 15.93 to 11.94 ms but p95 rose. Reversed order
+with `gfxlong-b1/a2/a3/b4` (100 each, 400 job calls per run):
+
+| Mode | Flips/s / low | Mean/p95/p99/max ms | Job CPU / matched queue | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws | Submit/fence/NV0039 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 7.892/5.48 | 126.71/155.29/167.11/183.48 | 18.73/5.34 | 747.87/58.97 | 98.16/71.74/25.48 | 20.22/24.2% | 1520 | 7.21/26.36/1.63 |
+| B | 8.108/6.12 | 123.33/148.89/157.30/168.78 | 13.37/4.55 | 735.23/49.26 | 95.85/70.20/24.42 | 20.08/24.6% | 1520 | 7.15/25.71/1.54 |
+| `gfxbytes-default` (100) | 8.099/5.81 | 123.48/148.99/160.05/172.09 | 13.60/4.61 | 731.83/53.72 | 94.83/69.36/25.40 | 20.07/24.7% | 1521 | 7.12/25.69/1.49 |
+
+Matched geometry parks: 210/223 A, 189/207 B and 100/110 after clearing
+the CMake override. No major fault samples, trace losses or ≥90 ms parks.
+Transfer bytes unavailable. Job CPU fell in all four pairs. Enabled on
+native 5600G geometry builds. The largest control pause affects the
+tail comparison. Do not add gains from separately measured series.
+
 ## Skinning conversions (base `160d992`)
 
 Linux `PS3_K3_SKIN_CONVERT=0` keeps the original SIMD loop. With native

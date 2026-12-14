@@ -24,6 +24,9 @@ extra_wws = [(offset, end, None) for name, offset, base, end in JOBS
 for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
     name = f"k3_wws_{offset+0x10000:08x}"
     text = (port / "generated/policy" / name / "spu_recomp.c").read_text()
+    if name == "k3_wws_01104a00":
+        # Apply the geometry overrides to this lift only, after the interpreter.
+        source.extend(['#include "fi_vector.h"', '#include "geometry_simd.h"'])
     for addr, body in re.findall(r"void \w+_func_([0-9A-F]+)\(spu_context\* ctx\) \{\n(.*?)\n\}", text, re.S):
         if not body.strip().endswith("SPU_RET(ctx);") or re.search(
                 "goto|if |wrch|rdch|drain_call|trampoline|loc_|stop|rchcnt|indirect|k3_post_trace", body):
@@ -37,6 +40,8 @@ for offset, end, _ in [*jobs, (0x1196d80, 0xa350, None), *extra_wws]:
         func = f"leaf{len(cases)}"
         source.append(f"static void {func}(spu_context* ctx) {{\n{body}\n}}")
         cases.append(f'{{{func}, "{name}", {pc}, {size}, {{{",".join(map(str,raw[:size]))}}}}}')
+    if name == "k3_wws_01104a00":
+        source.extend(f"#undef spu_{op}" for op in ("rotqby", "shlqby", "rotqmby", "mpya", "fi"))
 
 source.append("""
 static const struct {
@@ -92,5 +97,6 @@ with tempfile.TemporaryDirectory() as tmp:
     c.write_text("\n".join(source))
     subprocess.run(["clang", "-O2", "-march=native", "-ffp-contract=off", "-fwrapv",
                     "-fno-strict-aliasing", "-ffunction-sections", "-Wl,--gc-sections",
-                    "-I", runtime, "-I", runtime.parents[1]/"include", c, "-lm", "-o", exe], check=True)
+                    "-I", runtime, "-I", runtime.parents[1]/"include", "-I", port/"src/policy",
+                    c, "-lm", "-o", exe], check=True)
     subprocess.run([exe], check=True)

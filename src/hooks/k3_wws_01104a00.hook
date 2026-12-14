@@ -1,0 +1,6 @@
+sha256 05ee6c7e65f5004f78f3527969c3918ef393a8d16e3151df0b73dd0e68a1faca
+@@ 3 0
+#if defined(K3_GFX_BYTES) && !defined(SPU_SCALAR_HELPERS)
+#include "../fi_vector.h"
+#include "../geometry_simd.h"
+#endif
