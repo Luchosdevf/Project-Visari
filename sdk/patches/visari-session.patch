@@ -1,0 +1,105 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 2b1aac2002469c58c8d0bd7c08a931683c0a1823..2cdd7d077e7363594be88ab309c1950b98d0bab6 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -19,6 +19,7 @@ static inline void rsx_vulkan_backend_flush_draws(void) {}
+ static inline void rsx_vulkan_backend_flush_method(uint32_t method) { (void)method; }
+ #endif
+ #include "cellGcmSys.h"
++#include "../../runtime/ps3_log.h"
+ #include "../../runtime/platform/win32_compat.h"
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
+ #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
+@@ -3301,7 +3302,8 @@ void cellGcmSetSecondVHandler(CellGcmSecondVHandler handler)
+ /* NID: 0x0B4B62D5 */
+ void cellGcmSetUserHandler(CellGcmUserHandler handler)
+ {
+-    printf("[cellGcmSys] SetUserHandler(opd=0x%08X)\n", (unsigned)(size_t)handler);
++    if (s_user_handler_opd != (u32)(size_t)handler || ps3_log_verbose())
++        printf("[cellGcmSys] SetUserHandler(opd=0x%08X)\n", (unsigned)(size_t)handler);
+     s_user_handler_opd = (u32)(size_t)handler;
+     s_user_handler = handler;
+     gcm_update_handler_mask();
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 523306b0455a76d24569c140669d841245157de3..5e5e1effb43f6bc2b0983f0eef9957487376d3fd 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -263,6 +263,16 @@ static void cellFsOpen(ppu_context* ctx)
+     }
+     int hfd = open(hpath, oflags | O_BINARY, 0666);
+     if (hfd < 0) {
++        const char movies[] = "/dev_bdvd/PS3_GAME/USRDIR/MOVIES/";
++        if (errno == ENOENT && flags == 0 &&
++            (!strcmp(gpath, "/dev_bdvd/PS3_GAME/USRDIR/data_ps3/ICONS/SAVEDATA/SND0.AT3") ||
++             !strcmp(gpath, "/dev_bdvd/PS3_GAME/USRDIR/data_ps3/ICONS/SAVEDATA/ICON1.PAM") ||
++             (!strncmp(gpath, movies, sizeof movies - 1) &&
++              strlen(gpath) >= sizeof movies + 3 && !strcmp(gpath + strlen(gpath) - 4, ".BIK") &&
++              getenv("VISARI_NO_VIDEO")))) {
++            fprintf(stderr, "[fs] optional media absent: %s\n", gpath);
++            ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
++        }
+         fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
+         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
+     }
+diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
+index 0f0348d64e9c8a88d5f5e017e26ef6c991471462..c83e6408b5f7244e461de09109ddb2ce8b921691 100644
+--- a/runtime/ppu/ppu_sysprx.cpp
++++ b/runtime/ppu/ppu_sysprx.cpp
+@@ -13,6 +13,7 @@
+ #define PPU_NO_INLINE_LOADS   /* declares its own out-of-line vm_read* below */
+ #include "ppu_recomp.h"     /* ppu_context */
+ #include "ps3emu/nid.h"     /* ps3_compute_nid */
++#include "../../libs/font/cellFontFT.h"
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -857,8 +858,32 @@ static void sys_spinlock_unlock(ppu_context* ctx)
+     _InterlockedExchange(spin_word(ea), 0);
+ }
+ 
++/* The revisioned API returns a guest pointer, not the SDK's integer FT handle. */
++static void init_font_library_ft(ppu_context* ctx)
++{
++    const uint32_t config = ctx->gpr[4], out = ctx->gpr[5];
++    ctx->gpr[3] = 0x80540002u; // CELL_FONT_ERROR_INVALID_PARAMETER
++    if (out < 0x10000 || (out & 3) || (ppu_vm_size && uint64_t(out) + 4 > ppu_vm_size)) return;
++    vm_write32(out, 0);
++    if (config < 0x10000 || (ppu_vm_size && config >= ppu_vm_size)) return;
++    // The current FT backend has one library and ignores revision flags.
++    const int32_t rc = cellFontFTInit(reinterpret_cast<const CellFontFTConfig*>(
++                                         static_cast<uintptr_t>(config)), nullptr);
++    if (rc) {
++        ctx->gpr[3] = static_cast<uint32_t>(rc);
++        return;
++    }
++    static const uint32_t library = gcm_guest_alloc(12, 4);
++    vm_write32(library, 0);     // no native rasterizer advertised
++    vm_write32(library + 4, 0);
++    vm_write32(library + 8, 0);
++    vm_write32(out, library);
++    ctx->gpr[3] = 0;
++}
++
+ extern "C" void ppu_sysprx_register(void)
+ {
++    ps3_hle_register_ctx(0x7A0A83C4u, "cellFontInitLibraryFreeTypeWithRevision", init_font_library_ft);
+     ps3_hle_register_ctx(0x15BAE46Bu, "_cellGcmInitBody", hle_cellGcmInitBody);
+     ps3_hle_register_ctx(0xEBE5F72Fu, "_sys_spu_image_import", hle_sys_spu_image_import);
+ 
+diff --git a/runtime/syscalls/sys_fs.c b/runtime/syscalls/sys_fs.c
+index f076ef89d3772c4a526cb257e73764f56dabdb84..a031ee33ac9a9e3b83312689d66a37f6848ed005 100644
+--- a/runtime/syscalls/sys_fs.c
++++ b/runtime/syscalls/sys_fs.c
+@@ -408,6 +408,12 @@ int64_t sys_fs_open(ppu_context* ctx)
+     }
+ 
+     FILE* fp = fopen(host_path, mode);
++    if (!fp && errno == ENOENT && access == CELL_FS_O_RDONLY &&
++        !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC | CELL_FS_O_APPEND)) &&
++        !strcmp(ps3_path, "/dev_bdvd/PS3_GAME/USRDIR/Game_PS3.ini")) {
++        fprintf(stderr, "[sys_fs] optional config absent: %s\n", ps3_path);
++        return (int64_t)(int32_t)CELL_ENOENT;
++    }
+ 
+     /* Transient open failures: on Windows an existing, correctly-pathed file can
+      * intermittently fail to open (AV/indexer holding a share lock, or momentary

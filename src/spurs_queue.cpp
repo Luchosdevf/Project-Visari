@@ -38,6 +38,27 @@ bool guest_range(uint32_t address, uint64_t size)
     return address >= 0x10000 && static_cast<uint64_t>(address) + size <= limit;
 }
 
+void unset_taskset_exception(ppu_context* ctx)
+{
+    // spurs_taskset.h includes the SDK's incompatible PPU context definition.
+    constexpr uint32_t CSTS_WID = 0x74, CSTS_EXC_HANDLER = 0x1880,
+                       CSTS_EXC_HANDLER_ARG = 0x1888, CSTS_STRUCT_END = 0x1900;
+    const uint32_t ea = ctx->gpr[3];
+    // Taskset ABI error values match spurs_create_taskset in the SDK.
+    if (!ea) ctx->gpr[3] = 0x80410911u;
+    else if (ea & 127) ctx->gpr[3] = 0x80410910u;
+    else if (!guest_range(ea, CSTS_STRUCT_END)) ctx->gpr[3] = 0x8041090Du;
+    else if (vm_read32(ea + CSTS_WID) >= 16) ctx->gpr[3] = 0x80410902u;
+    else {
+        spu_lockline_lock();
+        vm_write64(ea + CSTS_EXC_HANDLER, 0);
+        vm_write64(ea + CSTS_EXC_HANDLER_ARG, 0);
+        spu_coh_notify_write(ea + CSTS_EXC_HANDLER);
+        spu_lockline_unlock();
+        ctx->gpr[3] = CELL_OK;
+    }
+}
+
 void init_queue(ppu_context* ctx)
 {
     const uint32_t queue = ctx->gpr[4];
@@ -177,6 +198,8 @@ void push_queue(ppu_context* ctx)
 extern "C" void killzone3_register_spurs_queue(void)
 {
     spu_taskset_work_ready = inflate_work_ready;
+    ps3_hle_register_ctx(0x94034C95, "cellSpursTasksetUnsetExceptionEventHandler",
+                         unset_taskset_exception);
     ps3_hle_register_ctx(0x011EE38B, "_cellSpursLFQueueInitialize", init_queue);
     ps3_hle_register_ctx(0xBEB600AC, "cellSpursCreateTask", create_task);
     ps3_hle_register_ctx(0x8A85674D, "_cellSpursLFQueuePushBody", push_queue);

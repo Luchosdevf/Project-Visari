@@ -157,13 +157,11 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
     }
     if (toggle) {
         visible = !visible;
-        previous = {};
+        if (!trace) previous = {};
         history.fill(0);
         return nullptr;
     }
-    if (!visible) return nullptr;
-    *width = w;
-    *height = h;
+    if (!visible && !trace) return nullptr;
     const auto now = Clock::now();
     if (previous == Clock::time_point{}) {
         start = now;
@@ -180,6 +178,9 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
                          history.back(), 100u >> visari_dof_shift());
     }
     previous = now;
+    if (!visible) return nullptr;
+    *width = w;
+    *height = h;
     if (last_format == rgba && now-drawn < std::chrono::milliseconds(250)) return pixels;
     last_format = rgba;
     drawn = now;

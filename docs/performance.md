@@ -20,7 +20,10 @@ The last campaign interval lasted 1.90 s and is included in full.
 | `bot-live` | 630 | 60.064 s | 10.49 | 95.34 / 207.43 / 370.29 | 1.66 FPS | 927.11 | 16 |
 
 Run `PS3_K3_HUD_TRACE=1 PS3_K3_GUARD_FIBERS=1 ./scripts/run.sh .local/no-video 2>build/hud.log`.
-Keep the HUD visible. Select consecutive `[hud]` intervals during gameplay
+The launcher defaults to tracing window presents when stderr is redirected.
+F3 hides the overlay without interrupting the trace. Set `PS3_K3_HUD_TRACE=0`
+to opt out, or `PS3_VERBOSE=1` for per-wait and repeated GCM handler logs.
+Select consecutive `[hud]` intervals during gameplay
 using monotonic `t` in seconds and `ms` since the previous HUD call. Check
 for gaps and DoF changes. Divide the interval count by the summed duration;
 use nearest-rank percentiles and invert the mean of the slowest 1% of

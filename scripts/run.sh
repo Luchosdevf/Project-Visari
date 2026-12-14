@@ -84,6 +84,9 @@ if [[ ! -f $eboot || ! -r $eboot || ! -f $archive || ! -r $archive ]]; then
 fi
 
 export PS3_VFS_ROOT="$disc"
+if [[ -d $disc/PS3_GAME/USRDIR/MOVIES ]] && ! compgen -G "$disc/PS3_GAME/USRDIR/MOVIES/*.BIK" >/dev/null; then
+    export VISARI_NO_VIDEO=1
+fi
 export PS3_HDD0_ROOT="${PS3_HDD0_ROOT:-$project/.local/hdd0}"
 scratch=
 if [[ -z ${PS3_HDD1_ROOT:-} ]]; then
@@ -97,6 +100,10 @@ fi
 export PS3_GAMEDATA_ROOT="${PS3_GAMEDATA_ROOT:-$PS3_HDD0_ROOT}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
 export PS3RECOMP_VK_WINDOW="${PS3RECOMP_VK_WINDOW:-1}"
+export PS3_VERBOSE="${PS3_VERBOSE:-0}"
+if [[ $PS3RECOMP_VK_WINDOW != 0 && ! -t 2 ]]; then
+    export PS3_K3_HUD_TRACE="${PS3_K3_HUD_TRACE:-1}"
+fi
 unset PAD_AUTOPRESS PAD_FILE PAD_STICK PAD_SWEEP
 if [[ $PS3RECOMP_VK_WINDOW != 0 || ${VISARI_HEADLESS_QA:-0} != 1 ]]; then
     unset PAD_SCRIPT

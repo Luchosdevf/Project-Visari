@@ -16,6 +16,7 @@ The final `.local/ps3recomp/` directory appears only after all steps succeed.
 | `patches/spu.patch` | SPURS, interpreter, lifter, DMA, overlays and coherency |
 | `patches/video.patch` | GCM, RSX command processing, vertex/texture paths and Vulkan |
 | `patches/video_r32f.patch` | Publish scalar depth results to guest memory before label release |
+| `patches/visari-session.patch` | Revisioned font-library initialization, optional disc probes and GCM handler diagnostics |
 | `patches/window-hud.patch` | Window overlay, presentation timing and diagnostic controls |
 | `patches/xxh3.patch` | Optional full-span texture mutation checks with libxxhash |
 | `patches/tests.patch` | Regression coverage in the SDK's test harnesses |
