@@ -1,5 +1,47 @@
 # Post-processing on Linux
 
+## Whole-tile horizontal and vertical blur
+
+With `K3_ZEN3_POST` and `K3_POST_COMPUTE` enabled, use
+`PS3_K3_POST_VK=verify-blur` to compare each accepted tile with the CPU
+or `PS3_K3_POST_VK=blur` to publish after eight matches per call site.
+`PS3_K3_POST_EFFECT=vertical_blur` or `horizontal_blur` restricts the test.
+These modes leave the other effects on their native paths.
+
+All eight blur loops use a flattened row × iteration grid. The host
+uploads one register snapshot, constant tables and a padded input range.
+The shader reconstructs row arguments and runs the lifted row prologue;
+only the last lane exports registers. The host advances the outer pointers
+and counter in all four lanes. The original caller handles the exit test.
+Reject overlapping inputs/outputs, wrapping LS ranges and unsupported
+layouts. A busy queue leaves the entire tile with the CPU. Verification
+compares the complete 2 KiB register file and 256 KiB LS against repeated
+native row execution. The two directions still have separate guest DMA
+boundaries. No cross-job residency is assumed.
+
+### Headless campaign, Ryzen 5600G / RADV RENOIR
+
+Warm isolated runs with `--tmp-hdd1 -n 100 --cpu`. Each row pools two runs.
+The first prototype (`blurrows`, ABBA) uploaded one register bank per row:
+134.05 → 136.07 ms. The shader-prologue version below used ABBA for
+`blurgrid` and BAAB for `blurvertical`. `a` is CPU, `b` is GPU eligible.
+All eight paths published in each combined B run. No trace or CPU losses
+or ≥90 ms parks in these campaign samples. Times in ms per flip; graphics
+timestamps exclude the private queue, and GPU busy is device-wide.
+
+| Route | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | Unlock | FIFO wall/CPU/link | Graphics/busy | Draws | Submit/fence/NV0039 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| blurgrid-a | 7.448/5.63 | 134.27/163.17/174.66/180.68 | 797.75/52.00 | 24.28 | 96.08/69.49/34.67 | 20.04/23.2% | 1521 | 7.49/26.77/1.32 |
+| blurgrid-b | 7.368/5.67 | 135.72/159.17/173.04/177.25 | 791.65/46.57 | 28.72 | 97.16/70.58/34.77 | 20.07/24.5% | 1521 | 7.59/26.78/1.40 |
+| blurvertical-a | 7.569/5.59 | 132.12/160.75/170.91/182.66 | 786.20/49.07 | 23.69 | 95.58/69.08/32.36 | 19.97/23.5% | 1520 | 7.49/26.63/1.29 |
+| blurvertical-b | 7.515/5.87 | 133.06/157.67/164.89/171.98 | 781.24/48.96 | 26.90 | 94.93/68.50/34.27 | 19.98/24.4% | 1519 | 7.46/26.81/1.28 |
+
+Vertical-only CPU inside the effect fell from 3.31 to 3.14 ms, but the
+Unlock wait grew by 3.21 ms. Keep the experiment off by default. The
+40-interval `blurgrid-bot` verification covered all eight paths with no
+reported mismatch, but included a 396.25 ms maximum and one park ≥250 ms.
+The offline replay separately passed 64 single-row comparisons.
+
 ## Fused Upsample and layer composition
 
 With `K3_ZEN3_POST` and `K3_POST_COMPUTE` enabled, set `PS3_K3_CHAIN=1`

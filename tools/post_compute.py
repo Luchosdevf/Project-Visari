@@ -195,8 +195,21 @@ def shader(job, pc, sdk=None, parallel=False):
     for i, r in enumerate(masks):
         ops.append(f"uvec4 {r} = uvec4(s{i}_0,s{i}_1,s{i}_2,s{i}_3);")
     start = len(ops)
+    ops.extend(translate(body))
+    if parallel:
+        ops[start:] = parallel_body(ops[start:], counter)
+    else:
+        ops.insert(start, "for (uint iteration=0; iteration<4096; iteration++) {")
+        ops.append(f"if (r{counter}.x == 0u) break;\n}}")
+    target = "result" if parallel else "base"
+    ops.extend(f"words[{target} + {r[1:]}u] = {r};" for r in regs if r not in masks)
+    return "\n".join(ops + ["}"])
+
+
+def translate(body):
+    ops = []
     for line in body.splitlines():
-        if "/*" in line:
+        if "/*" in line or not line.strip():
             continue
         m = re.fullmatch(r"\s*(?:(r\d+) = )?spu_(\w+)\((.*)\);", line)
         if not m:
@@ -225,7 +238,9 @@ def shader(job, pc, sdk=None, parallel=False):
             expr = f"{a} >> {-int(b)}"
         elif op in ("rotqbii", "ori", "shlqbii") and b == "0":
             expr = a
-        elif op == "il":
+        elif op == "mpyui":
+            expr = f"({a} & 65535u) * {int(b) & 65535}u"
+        elif op in ("il", "ila"):
             expr = f"uvec4({a})"
         elif op == "and":
             expr = f"{a} & {b}"
@@ -274,20 +289,72 @@ def shader(job, pc, sdk=None, parallel=False):
         else:
             raise ValueError(line)
         ops.append(f"{dst} = {expr};")
-    if parallel:
-        ops[start:] = parallel_body(ops[start:], counter)
-    else:
-        ops.insert(start, "for (uint iteration=0; iteration<4096; iteration++) {")
-        ops.append(f"if (r{counter}.x == 0u) break;\n}}")
-    target = "result" if parallel else "base"
-    ops.extend(f"words[{target} + {r[1:]}u] = {r};" for r in regs if r not in masks)
-    return "\n".join(ops + ["}"])
+    return ops
+
+
+def blur_batch(job, pc, source):
+    """Reconstruct scanline arguments from one shared LS and register snapshot."""
+    lift = (ROOT / f"generated/policy/k3_post_{job}/spu_recomp.c").read_text()
+    prefix = lift.split(f"UP_RUN({pc});")[0].rsplit("void ", 1)[1].split("{", 1)[1]
+    loop = lift.split(f"loc_0000{pc}:\n")[1].split("        if (", 1)[0]
+    vertical = int(job == "vertical_blur")
+    written, live = set(), set()
+    for line in (prefix + loop).splitlines():
+        dst, sep, rhs = line.partition(" = ")
+        live.update(set(map(int, re.findall(r"gpr\[(\d+)\]", rhs if sep else line))) - written)
+        if sep:
+            written.add(int(re.fullmatch(r"\s*ctx->gpr\[(\d+)\]", dst)[1]))
+    if live != set(range(3, 6+vertical)) or min(written) < 2 or max(written) >= 80:
+        raise ValueError(f"Unexpected cross-row dependence at {pc}")
+    if not {17, 20, 21, 22} <= written:
+        raise ValueError("Outer comparison register survives the row")
+    for line in prefix.splitlines():
+        if line.strip() and "/*" not in line and not re.fullmatch(
+                r"\s*ctx->gpr\[\d+\] = spu_(ai|a|ila|mpy|mpya|mpyui|shufb|ls_read128)\(.*\);", line):
+            raise ValueError(line)
+    normalized = re.sub(r"ctx->gpr\[(\d+)\]", r"r\1", prefix)
+    selectors = set(re.findall(r"uvec4 (r\d+) = uvec4\(s\d+_0,", source))
+    constants = set(re.findall(r"(r\d+) = spu_ls_read128\(ctx, 0x",normalized))
+    if not selectors <= constants:
+        raise ValueError(f"Nonconstant blur selectors at {pc}")
+    prefix = prefix.replace("ctx->gpr", "r")
+    link = dict(zip(LOOPS[job], (0x4C20, 0x4CCC, 0x4CFC, 0x4C84) if vertical
+                    else (0x4C20, 0x4CC4, 0x4CF4, 0x4C7C)))[pc]
+    helper = f"""static void prefix_{pc}(spu_context* ctx, u128* r) {{{prefix}}}
+#define BATCH_{pc} prefix_{pc}, {vertical}, {link}, {87 if link in (0x4CF4,0x4CFC) else 80}"""
+    # The ordinary one-row ABI is unchanged. High bits encode a batch only
+    # for the runtime, and only the last row exports live registers.
+    source = source.replace("uint cases;", "uint packedCases;").replace(
+        "if (id >= cases) return;", """uint cases = packedCases & 65535u;
+    uint height = max(1u, packedCases >> 16);
+    if (id >= cases * height) return;
+    uint row = id / cases;""").replace(
+        "uint lane = id,", "uint lane = id % cases,").replace(
+        "if (lane + 1u != cases)", "if (id + 1u != cases * height)")
+    setup = ["if (row != 0u) {",
+             f"r3 = words[81] + (row-1u)*words[{85+vertical}];",
+             f"r4 = words[82] + (row-1u)*words[{83 if vertical else 86}];",
+             "r5 = words[83];"]
+    if vertical:
+        setup.append("r6 = words[84];")
+    setup.extend(op for op in translate(normalized) if op.split(" = ")[0] not in selectors)
+    setup.append("}")
+    # Save the prologue's induction variables before the backward slice
+    # reconstructs preceding iterations.
+    head, tail = source.split("if (lane >=", 1)
+    for reg in sorted(set(re.findall(r"words\[base \+ (\d+)u\]",tail))):
+        setup.append(f"uvec4 initial{reg} = r{reg};")
+        tail = tail.replace(f"words[base + {reg}u]", f"initial{reg}")
+    source = head + "\n".join(setup) + "\nif (lane >=" + tail
+    return helper, source
 
 
 if __name__ == "__main__":
     job, sdk, compiler, output = sys.argv[1:]
     dst = Path(output)
     chunks = []
+    if job in ("horizontal_blur", "vertical_blur"):
+        chunks.append("#define K3_BLUR_BATCH 1")
     for pc in LOOPS[job]:
         comp = dst.with_suffix(f".{pc}.comp")
         source = shader(job, pc, Path(sdk))
@@ -302,6 +369,9 @@ if __name__ == "__main__":
         chunks.append(f"#define VK_COUNT_{pc} {reg}, {step}, {len(spans)}")
         if parallel:
             source = shader(job, pc, Path(sdk), parallel=True)
+        if job in ("horizontal_blur", "vertical_blur"):
+            helper, source = blur_batch(job, pc, source)
+            chunks.append(helper)
         comp.write_text(source)
         spv = comp.with_suffix(".spv")
         subprocess.run([compiler, "-V", str(comp), "-o", str(spv)], check=True)

@@ -161,7 +161,7 @@ static inline FILE* up_replay_begin(const char* pc, const spu_context* ctx, unsi
 typedef struct { int write, a, b, bias, stride, width; } post_span;
 #include K3_POST_SPV
 int rsx_vk_post_loop(const uint32_t*, size_t, void*, void*, void*, const uint8_t*, unsigned,
-                     const uint32_t (*)[3], unsigned);
+                     const uint32_t (*)[3], unsigned, unsigned);
 
 /* Each parallel lane reads the original LS. Reject wrap, read-after-write
  * dependencies, misaligned layouts and overlapping destination streams. */
@@ -218,7 +218,7 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
     uint8_t* check = done < 8 ? malloc(2048 + SPU_LS_SIZE) : NULL;
     if (done < 8 && !check) return 0;
     if (!rsx_vk_post_loop(code, bytes, ctx->gpr, ctx->ls, check, masks, parallel ? n / step : 0,
-                          ranges, parallel)) {
+                          ranges, parallel, 0)) {
         free(check);
         return 0;
     }
@@ -245,9 +245,17 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
                 count <= 8 ? "matched" : "dispatched", count);
     return 1;
 }
+#ifdef K3_BLUR_BATCH
+#include "blur_batch.h"
+#define POST_BATCH(pc) blur_batch(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, \
+    spans_##pc, masks_##pc, &batch_hits, UP_DISPATCH(pc), BATCH_##pc)
+#else
+#define POST_BATCH(pc) 0
+#endif
 #define POST_RUN(pc) do { \
+    static unsigned batch_hits __attribute__((unused)); \
     static unsigned hits; \
-    if (!post_gpu(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, spans_##pc, masks_##pc, &hits, UP_DISPATCH(pc))) \
+    if (!POST_BATCH(pc) && !post_gpu(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, spans_##pc, masks_##pc, &hits, UP_DISPATCH(pc))) \
         UP_DISPATCH(pc)(ctx->gpr, ctx->ls); \
 } while (0)
 #else

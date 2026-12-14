@@ -144,8 +144,10 @@ static int tile_dispatch(VkPipeline pipeline, const u32 args[6], u32 nx, u32 ny)
  * to run its existing native kernel. For verification the GPU output goes
  * to a separate buffer and never reaches guest memory. */
 int rsx_vk_post_loop(const u32* code, size_t bytes, void* regs, void* ls, void* check,
-                     const u8* indices, unsigned rows, const u32 ranges[][3], unsigned count)
+                     const u8* indices, unsigned rows, const u32 ranges[][3], unsigned count,
+                     unsigned height)
 {
+    if (height > 128 || (height && (!rows || rows > 4096))) return 0;
     if (pthread_mutex_trylock(&tile_lock)) return 0;
     int ok = 0;
     if (tile.queue && tile.int64 && !tile.failed) {
@@ -154,7 +156,8 @@ int rsx_vk_post_loop(const u32* code, size_t bytes, void* regs, void* ls, void* 
         if (result < 0) tile.failed = 1;
         if (!result) {
             u8* state = tile.storage.ptr;
-            const u32 args[6] = {rows ? rows : 1};
+            const u32 args[6] = {rows ? rows | (height << 16) : 1};
+            const unsigned lanes = rows * (height ? height : 1);
             memcpy(state, regs, 2048);
             if (rows) {
                 for (unsigned i = 0; i < count; ++i)
@@ -164,7 +167,7 @@ int rsx_vk_post_loop(const u32* code, size_t bytes, void* regs, void* ls, void* 
                 memcpy(state, regs, 2048);
                 if (check) memcpy(state + 2048, ls, 262144);
             } else memcpy(state + 2048, ls, 262144);
-            if (tile_dispatch(pipeline, args, rows ? (rows+63)/64 : 1, 1)) tile.failed = 1;
+            if (tile_dispatch(pipeline, args, rows ? (lanes+63)/64 : 1, 1)) tile.failed = 1;
             else {
                 if (check) memcpy(check, state, 2048 + 262144);
                 else {

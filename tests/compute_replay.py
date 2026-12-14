@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "generated/policy/k3_post_upsample"))
 from kernel import LOOPS, emit
 
 sys.path.insert(0, str(ROOT / "tools"))
-from post_compute import shader, independent
+from post_compute import shader, independent, blur_batch
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
@@ -52,6 +52,8 @@ if __name__ == "__main__":
                 spv = comp.with_suffix(".spv")
                 parallel = independent(job, pc)
                 source = shader(job, pc, parallel=parallel)
+                if job in ("horizontal_blur", "vertical_blur"):
+                    _, source = blur_batch(job, pc, source)
                 comp.write_text(source)
                 subprocess.run(["glslangValidator", "-V", comp, "-o", spv], check=True)
                 subprocess.run(["spirv-val", spv], check=True)
