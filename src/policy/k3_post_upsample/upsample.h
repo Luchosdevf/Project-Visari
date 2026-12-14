@@ -162,6 +162,16 @@ typedef struct { int write, a, b, bias, stride, width; } post_span;
 #include K3_POST_SPV
 int rsx_vk_post_loop(const uint32_t*, size_t, void*, void*, void*, const uint8_t*, unsigned,
                      const uint32_t (*)[3], unsigned, unsigned);
+int rsx_vk_post_grid(const uint32_t*, size_t, const void*, const void*, const uint8_t*, unsigned,
+                     unsigned, const char*,
+                     void (*)(void*, void*), void*);
+typedef struct {
+    void (*run)(u128*, uint8_t*);
+} post_reference;
+static void post_grid_reference(void* opaque, void* state)
+{
+    ((post_reference*)opaque)->run(state, (uint8_t*)state+2048);
+}
 
 /* Each parallel lane reads the original LS. Reject wrap, read-after-write
  * dependencies, misaligned layouts and overlapping destination streams. */
@@ -193,7 +203,7 @@ static inline int post_independent(const u128* r, const post_span* spans, unsign
 static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
                            unsigned counter, unsigned step, unsigned parallel, const char* pc,
                            const post_span* spans, const uint8_t* masks, unsigned* hits,
-                           void (*reference)(u128*, uint8_t*))
+                           void (*reference)(u128*, uint8_t*), int grid)
 {
     static SPU_THREAD_LOCAL int mode = -1;
     static SPU_THREAD_LOCAL unsigned minimum = 128;
@@ -204,10 +214,12 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
         if (threshold) minimum = strtoul(threshold, NULL, 10);
         mode = !v || (job && strcmp(job, K3_POST_EFFECT)) ? 0 :
                !strcmp(v, "verify") ? 2 : !strcmp(v, "1");
+        const char* batch = getenv("PS3_K3_POST_GRID");
+        if (mode == 2 && batch && !strcmp(batch,"1")) mode = 3;
     }
     if (!mode) return 0;
     unsigned done = __atomic_load_n(hits, __ATOMIC_RELAXED);
-    if (done == UINT32_MAX || (mode == 2 && done >= 8)) return 0;
+    if (done == UINT32_MAX || (mode == 2 && done >= 8) || (mode == 3 && (grid < 0 || done))) return 0;
     const unsigned n = ctx->gpr[counter]._u32[0];
     if (!n || n % step || n / step > 4096) return 0;
     // Sequential kernels are differential oracles; per-row waits dwarf AVX2.
@@ -215,6 +227,12 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
     uint32_t ranges[16][3];
     if (!post_independent(ctx->gpr, spans, parallel, n / step, ranges)) return 0;
     _Static_assert(sizeof ctx->gpr == 2048 && SPU_LS_SIZE == 262144, "post state layout");
+    if (mode == 3) {
+        post_reference ref = {reference};
+        if (rsx_vk_post_grid(code,bytes,ctx->gpr,ctx->ls,masks,n/step,grid,pc,post_grid_reference,&ref))
+            __atomic_store_n(hits,UINT32_MAX,__ATOMIC_RELAXED);
+        return 0;
+    }
     uint8_t* check = done < 8 ? malloc(2048 + SPU_LS_SIZE) : NULL;
     if (done < 8 && !check) return 0;
     if (!rsx_vk_post_loop(code, bytes, ctx->gpr, ctx->ls, check, masks, parallel ? n / step : 0,
@@ -255,7 +273,7 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
 #define POST_RUN(pc) do { \
     static unsigned batch_hits __attribute__((unused)); \
     static unsigned hits; \
-    if (!POST_BATCH(pc) && !post_gpu(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, spans_##pc, masks_##pc, &hits, UP_DISPATCH(pc))) \
+    if (!POST_BATCH(pc) && !post_gpu(ctx, vk_##pc, sizeof vk_##pc, VK_COUNT_##pc, #pc, spans_##pc, masks_##pc, &hits, UP_DISPATCH(pc), grid_##pc)) \
         UP_DISPATCH(pc)(ctx->gpr, ctx->ls); \
 } while (0)
 #else

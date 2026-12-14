@@ -27,7 +27,7 @@ int main(int argc, char** argv)
     uint32_t count = argc - 2;
     size_t bytes = STATE_BYTES * count;
     const char* rows = getenv("K3_REPLAY_ITERATIONS");
-    if (rows) CHECK(count == 1 && atoi(rows) > 0 && atoi(rows) <= 4096);
+    if (rows) CHECK((count == 1 || getenv("K3_REPLAY_GRID")) && atoi(rows) > 0 && atoi(rows) <= 4096);
 #endif
     VkInstance instance;
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -80,6 +80,8 @@ int main(int argc, char** argv)
     uint32_t flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 #ifdef SCENE_BATCH
     flags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+#else
+    if (getenv("K3_REPLAY_GRID")) flags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 #endif
     uint32_t type = 0;
     while (type < props.memoryTypeCount && (!(req.memoryTypeBits & (1u << type)) ||
@@ -181,7 +183,7 @@ int main(int argc, char** argv)
 #ifdef SCENE_BATCH
     vkCmdDispatch(cb, 10, 4, count);
 #else
-    vkCmdDispatch(cb, rows ? (args[0]+63)/64 : (count + 7)/8, 1, 1);
+    vkCmdDispatch(cb, rows ? (args[0]+63)/64 : (count + 7)/8, rows ? count : 1, 1);
 #endif
     VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
@@ -224,7 +226,20 @@ int main(int argc, char** argv)
     uint8_t* cpu = malloc(bytes);
     CHECK(native && cpu);
     double us = 0, cpu_us = 0;
-    for (int pass = 0; pass <= 10; ++pass) {
+    int resident = rows && getenv("K3_REPLAY_GRID");
+    struct { unsigned write, start, size; } spans[128][16];
+    unsigned ranges = 0;
+    if (resident && getenv("K3_REPLAY_SPANS")) {
+        FILE* f = fopen(getenv("K3_REPLAY_SPANS"),"r");
+        CHECK(f && fscanf(f,"%u",&ranges)==1 && ranges && ranges<=16);
+        for (unsigned i=0;i<count;i++) for (unsigned j=0;j<ranges;j++) {
+            CHECK(fscanf(f,"%u%u%u",&spans[i][j].write,&spans[i][j].start,&spans[i][j].size)==3);
+            CHECK(spans[i][j].start<262144 && spans[i][j].size<=262144-spans[i][j].start);
+        }
+        fclose(f);
+    }
+    int passes = resident ? 100 : 10;
+    for (int pass = 0; pass <= passes; ++pass) {
         struct timespec t0, t1;
         memcpy(cpu, before, bytes);
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -235,17 +250,43 @@ int main(int argc, char** argv)
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (pass) cpu_us += (t1.tv_sec-t0.tv_sec)*1e6 + (t1.tv_nsec-t0.tv_nsec)/1e3;
         CHECK(!memcmp(cpu, expected, bytes));
-        memcpy(mapped, before, bytes);
-        uint8_t* result = mapped;
-        if (rows) {
-            result += bytes;
-            memcpy(result, before, bytes);
-        }
+        if (rows && (!resident || !pass)) {
+            for (uint32_t i=0;i<count;i++) {
+                uint8_t* pair=(uint8_t*)mapped+2*i*STATE_BYTES;
+                memcpy(pair,before+i*STATE_BYTES,STATE_BYTES);
+                memcpy(pair+STATE_BYTES,before+i*STATE_BYTES,STATE_BYTES);
+            }
+        } else if (!rows) memcpy(mapped,before,bytes);
+        if (ranges) memcpy(cpu,before,bytes);
         clock_gettime(CLOCK_MONOTONIC, &t0);
+        if (ranges) for (unsigned i=0;i<count;i++) {
+            uint8_t* in=(uint8_t*)mapped+2*i*STATE_BYTES;
+            const uint8_t* src=before+i*STATE_BYTES;
+            memcpy(in,src,2048);
+            memcpy(in+STATE_BYTES,src,2048);
+            for (unsigned j=0;j<ranges;j++) if (!spans[i][j].write) {
+                unsigned off=2048+spans[i][j].start;
+                memcpy(in+off,src+off,spans[i][j].size);
+            }
+        }
         VK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
         VK(vkQueueWaitIdle(queue));
+        if (ranges) for (unsigned i=0;i<count;i++) {
+            const uint8_t* out=(uint8_t*)mapped+(2*i+1)*STATE_BYTES;
+            uint8_t* dst=cpu+i*STATE_BYTES;
+            memcpy(dst,out,2048);
+            for (unsigned j=0;j<ranges;j++) if (spans[i][j].write) {
+                unsigned off=2048+spans[i][j].start;
+                memcpy(dst+off,out+off,spans[i][j].size);
+            }
+        }
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (pass) us += (t1.tv_sec-t0.tv_sec)*1e6 + (t1.tv_nsec-t0.tv_nsec)/1e3;
+        if (rows && !ranges) {
+            for (uint32_t i=0;i<count;i++)
+                memcpy(cpu+i*STATE_BYTES,(uint8_t*)mapped+(2*i+1)*STATE_BYTES,STATE_BYTES);
+        } else if (!rows) memcpy(cpu,mapped,bytes);
+        uint8_t* result=cpu;
         if (memcmp(result, expected, bytes))
             for (size_t j = 0; j < bytes; ++j)
                 if (result[j] != expected[j]) {
@@ -255,8 +296,9 @@ int main(int argc, char** argv)
                     return 2;
                 }
     }
-    printf("%u states, CPU %.1f us, GPU %.1f us/dispatch incl. synchronization, excluding host copies\n",
-           count, cpu_us/10, us/10);
+    printf("%u states, CPU %.1f us, GPU %.1f us/dispatch incl. synchronization, %s\n",
+           count, cpu_us/passes, us/passes, ranges ? "including touched host ranges" :
+           resident ? "resident inputs" : "excluding host copies");
 #endif
     free(cpu);
     vkDestroyCommandPool(dev, cp, NULL);

@@ -14,6 +14,21 @@ uint encodeSF(uint s, uint64_t a, int e) {
     uint m = top > 23 ? uint(a >> (top-23)) : uint(a) << (23-top);
     return s | (uint(biased) << 23) | (m & 0x7fffffu);
 }
+// Product of two normalized 24-bit significands has its top bit at
+// 46 or 47. Keep the upper 24 bits, with no intermediate rounding.
+uint mulSF(uint x, uint y) {
+    int ex = exponentOf(x), ey = exponentOf(y);
+    if (ex == 0 || ey == 0) return 0u;
+    uint high, low;
+    umulExtended(mant(x), mant(y), high, low);
+    uint carry = high >> 15;
+    int e = ex + ey - 127 + int(carry);
+    uint s = (x ^ y) & 0x80000000u;
+    if (e < 1) return 0u;
+    if (e > 255) return s | 0x7fffffffu;
+    uint m = (high << (9u-carry)) | (low >> (23u+carry));
+    return s | (uint(e) << 23) | (m & 0x7fffffu);
+}
 uint maddSF(uint x, uint y, uint z) {
     int ex = exponentOf(x), ey = exponentOf(y), ez = exponentOf(z);
     if (ex == 0 || ey == 0) return ez == 0 ? 0u : z;

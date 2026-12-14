@@ -2,6 +2,10 @@
  * graphics command buffer or descriptor can be touched by an SPU worker. */
 static pthread_mutex_t tile_lock = PTHREAD_MUTEX_INITIALIZER;
 enum { BLUR_SLOTS = 12, BLUR_STATE = 2048+262144 };
+enum { POST_GRID_ROWS = 16, POST_GRIDS = 3 };
+typedef struct {
+    unsigned lanes, count;
+} post_grid;
 typedef struct {
     VkCommandBuffer cb;
     VkFence fence;
@@ -27,6 +31,7 @@ static struct {
     blur_slot slots[BLUR_SLOTS];
     struct { VkPipeline pipeline; u32 lanes, stride; u8 tables[176], params[96]; } learned[16];
     u32 next, submitted, requests, reused;
+    post_grid grids[POST_GRIDS];
 } tile;
 
 static void tile_shutdown(void)
@@ -77,6 +82,10 @@ static int tile_create(void)
     VK_CHECK(pvkAllocateDescriptorSets(s_vk.device, &ds, &tile.set), "tile set");
     const char* cascade = getenv("PS3_K3_BLUR_CHAIN");
     unsigned slots = cascade && !strcmp(cascade,"1") ? BLUR_SLOTS : 0;
+    const char* grid = getenv("PS3_K3_POST_GRID");
+    const char* post = getenv("PS3_K3_POST_VK");
+    if (post && !strcmp(post,"verify") && grid && !strcmp(grid,"1"))
+        slots = POST_GRIDS*POST_GRID_ROWS;
     if (vk_create_host_buffer_with_preference(&tile.storage, (1+slots)*2u*BLUR_STATE,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_HOST_CACHED)) return -1;
     const VkDescriptorBufferInfo bi = {tile.storage.buf, 0, tile.storage.size};
@@ -157,6 +166,8 @@ static int tile_dispatch(VkPipeline pipeline, const u32 args[6], u32 nx, u32 ny)
     VK_CHECK(pvkWaitForFences(s_vk.device, 1, &tile.done, VK_TRUE, UINT64_MAX), "tile wait");
     return 0;
 }
+
+#include "post_grid.h"
 
 /* Only commit after the fence. A busy queue always leaves the owner free
  * to run its existing native kernel. For verification the GPU output goes

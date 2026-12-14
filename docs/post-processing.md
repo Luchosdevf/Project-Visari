@@ -1,5 +1,51 @@
 # Post-processing on Linux
 
+## AA selection and post grids (base `6667982`)
+
+Use `./scripts/run.sh --aa fxaa .local/no-video` for the experimental
+performance route. Keep `--aa mlaa` as the fidelity reference. FXAA is a
+different filter on the 1280×720 pre-HUD scene, not a pixel-equivalent
+implementation of MLAA. No higher internal resolution was tested.
+
+`aaquick-mlaa/fxaa/fxaa2/mlaa2` used warm isolated campaign captures,
+`--tmp-hdd1 --cpu -n 40`, setting `PS3_K3_AA` and removing the override
+for the final reference. Both FXAA logs confirmed filtering. Each MLAA
+run recorded 400 MLAA jobs versus none with FXAA. All four recorded
+2,560 motion blur and 3,840 DoF jobs. No dropped samples, major fault
+samples or ≥90 ms parks. Each row pools 80 headless intervals; the 1%
+low and p99 each depend on one interval.
+
+| Mode | Flips/s / low | Mean/p95/p99/max ms | Unlock | Worker CPU/queue | FIFO wall/CPU/link | Graphics/busy | Draws | Submit/fence/NV0039 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MLAA | 7.824/6.48 | 127.81/148.65/154.41/154.41 | 12.32 | 772.52/71.97 | 94.04/63.79/30.01 | 20.89/23.1% | 1306 | 7.12/29.40/1.28 |
+| FXAA | 8.376/6.84 | 119.39/139.52/146.14/146.14 | 1.43 | 707.92/62.41 | 90.37/62.45/25.68 | 20.83/23.9% | 1304 | 6.76/27.58/1.48 |
+
+Prioritize motion and DoF over further MLAA compute work. `grid-check`
+tested asynchronous exact-input reuse, with zero hits at the 8,192 MLAA,
+2,048 motion and 2,048 DoF probe milestones. Removed the cache. With
+`K3_POST_COMPUTE=ON`, `PS3_K3_POST_VK=verify PS3_K3_POST_GRID=1` checks
+one 16-job grid per eligible loop and retains native guest publication.
+`grid-verified` matched all registers and LS bytes in 48 states (7938:
+178 lanes, 5258: 1,484, 5830: 1,276). These are independent invocations,
+not complete frames. Motion uses exact byte products for interior lanes
+with guarded selectors. DoF normalizes a split 24×24-bit product.
+
+Run `python3 tests/compute_replay.py --grid build/vk-loops` with and
+without `--copies`. For eight captured states per dispatch, 100 timed
+repetitions after warmup, resident/copies/copies/resident, mean µs:
+
+| Loop | Native during copy trials | GPU + sync resident | GPU + sync + touched ranges |
+| --- | ---: | ---: | ---: |
+| 7938 | 39.55 | 72.10 | 90.65 |
+| 5258 | 161.70 | 139.30 | 165.50 |
+| 5830 | 177.25 | 166.50 | 203.30 |
+
+CPU timing excludes fixture reset. Copy timing includes GPR upload,
+output register initialization, LS reads and guest-visible output copies.
+Dispatch recording and validation are outside the timer. The GPU advantage
+for resident motion and DoF disappeared with transfers. Keep grids for
+differential replay until inputs and downstream consumers can stay resident.
+
 ## Direct scene output and mapped input (base `bfd3776`)
 
 The experimental 1280×720 upsample + blend path still needs the original

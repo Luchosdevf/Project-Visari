@@ -170,6 +170,9 @@ def parallel_body(lines, counter):
     return out
 
 
+GRID = {"7938": 0, "5258": 1, "5830": 2}
+
+
 def shader(job, pc, sdk=None, parallel=False):
     source = (ROOT / f"generated/policy/k3_post_{job}/spu_recomp.c").read_text()
     list(emit(source, pc))  # check both copies and the control-flow contract
@@ -191,11 +194,33 @@ def shader(job, pc, sdk=None, parallel=False):
     if parallel:
         prelude = prelude.replace("local_size_x = 8", "local_size_x = 64").replace(
             "uint base = id * (128u + 16384u);", "uint lane = id, base = 0u, result = 16512u;")
+        if pc in GRID:
+            # Each y owns two private states. The high bits select a bank;
+            # zero retains the original single-job ABI for isolated replay.
+            prelude = prelude.replace("uint cases;", "uint packed;").replace(
+                "if (id >= cases) return;", "uint cases = packed & 65535u;\n    if (id >= cases) return;").replace(
+                "base = 0u, result = 16512u;",
+                "base = ((packed >> 16) + gl_GlobalInvocationID.y)*33024u, result = base + 16512u;")
     ops = [prelude] + [f"uvec4 {r} = words[base + {r[1:]}u];" for r in regs if r not in masks]
     for i, r in enumerate(masks):
         ops.append(f"uvec4 {r} = uvec4(s{i}_0,s{i}_1,s{i}_2,s{i}_3);")
+    if parallel and pc == "5258":
+        # Interior iterations consume the previous load. The original
+        # prologue owns lane zero; only the last lane exports live-outs.
+        # An 8-bit channel times (16 + 8-bit gain) fits in 17 bits, hence
+        # conversion and power-of-two scaling are exact even in binary32.
+        byte_masks = (2, 6, 7, 11, 22, 8, 21, 18)
+        guard = " && ".join(f"all(equal(r{i} & 0xffffff00u,uvec4(0x80808000u)))"
+                            for i in byte_masks)
+        ops.append(f"if (lane > 0u && lane+1u < cases && {guard}) {{")
+        ops.append("uvec4 p = swap32(words[base+128u+(((r9.x-32u+lane*16u)>>4)&16383u)]);")
+        for i, (color, gain) in enumerate(zip(byte_masks[:4], byte_masks[4:])):
+            ops.append(f"uvec4 prod{i} = shuffleBytes(p,p,r{color}) * (16u+shuffleBytes(p,p,r{gain}));")
+            ops.append(f"words[result+128u+(((r3.x+lane*64u+{16*i}u)>>4)&16383u)] = "
+                       f"swap32(floatBitsToUint(vec4(prod{i})*(1.0/4096.0)));")
+        ops.append("return;\n}")
     start = len(ops)
-    ops.extend(translate(body))
+    ops.extend(translate(body, split_product=parallel and pc=="5830"))
     if parallel:
         ops[start:] = parallel_body(ops[start:], counter)
     else:
@@ -206,7 +231,7 @@ def shader(job, pc, sdk=None, parallel=False):
     return "\n".join(ops + ["}"])
 
 
-def translate(body):
+def translate(body, split_product=False):
     ops = []
     for line in body.splitlines():
         if "/*" in line or not line.strip():
@@ -274,7 +299,7 @@ def translate(body):
                 parts.append(f"(({val}) << {shift})")
             expr = " | ".join(parts)
         elif op in ("fa","fm","fma","fcgt","cuflt","cfltu","frest","fi"):
-            call = {"fa":"maddSF(A,0x3f800000u,B)", "fm":"maddSF(A,B,0u)",
+            call = {"fa":"maddSF(A,0x3f800000u,B)", "fm":"mulSF(A,B)" if split_product else "maddSF(A,B,0u)",
                     "fma":"maddSF(A,B,C)", "fcgt":"(orderSF(A)>orderSF(B)?~0u:0u)",
                     "frest":"frest(A)"}.get(op, f"{op}(A,B)")
             lanes = []
@@ -377,6 +402,7 @@ if __name__ == "__main__":
         step, = re.findall(rf"r{reg} = r{reg} \+ uint\(-(\d+)\);", source)
         parallel = independent(job, pc)
         spans = footprint(source, pc) if parallel else []
+        chunks.append(f"#define grid_{pc} {GRID.get(pc, -1)}")
         layout = ",".join("{" + ",".join(map(str,span)) + "}" for span in spans)
         chunks.append(f"static const post_span spans_{pc}[] = {{{layout or '{0}'}}};")
         chunks.append(f"#define VK_COUNT_{pc} {reg}, {step}, {len(spans)}")
