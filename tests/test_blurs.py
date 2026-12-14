@@ -1,5 +1,6 @@
 """Check all live-outs and LS bytes of each Zen 3 post-processing loop."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,6 +8,11 @@ import tempfile
 port = Path(__file__).resolve().parents[1]
 sdk = port / ".local/ps3recomp"
 policy = port / "generated/policy"
+if "K3_REPLAY_ROWS" in os.environ:
+    directory = Path(os.environ["K3_REPLAY_ROWS"])
+    if not any((directory / f"{pc}-{n}.ls").is_file()
+               for pc in ("4C68", "54C8") for n in range(8)):
+        sys.exit("K3_REPLAY_ROWS contains no 01181E80 fixtures")
 cases = {
     "mlaa": (13, {"7938": 4, "9340": 1, "96C8": 64, "9C80": 16}),
     "transpose": (21, {"6C30": 1, "6DA8": 64}),
@@ -14,6 +20,7 @@ cases = {
     "k3_wws_skinning": (9, {"53F8": 1, "5868": 1, "5D48": 1, "5F38": 1}),
     "k3_wws_01100f00": (22, {"4638": 1}),
     "k3_wws_01184580": (65, {"5A60": 1}),
+    "k3_wws_01181e80": (39, {"4C68": 1, "54C8": 1}),
     "horizontal_blur": (5, {"52A0": 20, "5660": 20, "5AC8": 20, "5FB0": 10}),
     "vertical_blur": (6, {"5330": 4, "55C8": 4, "5880": 4, "5AA8": 4}),
     "motion_blur": (5, {"5258": 4, "5370": 8, "5700": 4}),
@@ -69,15 +76,26 @@ static void check_fp(void) {
         SAME(post_uint(x,4), spu_cuflt(a,151));
         SAME(post_uint(x,8), spu_cuflt(a,147));
         SAME(post_recip_est(x), spu_frest(a));
+#ifdef K3_POST_81E80
+        SAME(post_uint(x,0), spu_cuflt(a,155));
+        SAME(_mm_cmpgt_epi32(post_order_key(x), post_order_key(y)), spu_fcgt_ref(a,b));
+#endif
         #undef SAME
     }
     _mm_setcsr(saved);
+#ifdef K3_POST_81E80
+    puts("9000000 FP lane comparisons passed");
+#else
     puts("7000000 FP lane comparisons passed");
+#endif
 #endif
 }
 static void check(void (*original)(spu_context*), void (*simd)(u128*,uint8_t*),
                    unsigned counter, unsigned step) {
     static spu_context a, b;
+#ifdef K3_POST_81E80
+    setenv("PS3_K3_POST_81E80", "0", 1);
+#endif
 #ifdef K3_POST_5A60
     setenv("PS3_K3_POST_5A60", "0", 1);
     struct timespec start, middle, finish;
@@ -87,12 +105,22 @@ static void check(void (*original)(spu_context*), void (*simd)(u128*,uint8_t*),
     a.host_depth = 1;
     g_spu_ls_probe = g_spu_smc_watch = 0;
     assert(!up_enabled(&a));
+#ifdef K3_POST_81E80
+    const char* fixtures = getenv("K3_REPLAY_ROWS");
+    int replayed = 0;
+#endif
     for (int n = 0; n < 512; ++n) {
         for (int i = 0; i < 128; ++i)
             for (int j = 0; j < 4; ++j) a.gpr[i]._u32[j] = rnd();
         if (!(n % 16)) for (unsigned i = 0; i < SPU_LS_SIZE; ++i) a.ls[i] = rnd();
         if (n & 1) a.gpr[3]._u32[0] = a.gpr[4]._u32[0] = SPU_LS_SIZE - 16;
         a.gpr[counter]._u32[0] = step * (1 + rnd() % 32);
+#ifdef K3_POST_81E80
+        a.gpr[counter == 39 ? 47 : 43]._u32[0] = a.gpr[counter]._u32[0];
+        a.gpr[counter]._u32[0] = 0;
+        if (n & 1) a.gpr[26]._u32[0] = SPU_LS_SIZE - 16;
+        if (n & 2) a.gpr[46]._u32[0] = a.gpr[26]._u32[0];
+#endif
         if (counter == 22) a.gpr[21]._u32[0] = 0;
         if (counter == 65) {
             // Five output vectors per iteration. Keep the LS loop bound
@@ -103,6 +131,20 @@ static void check(void (*original)(spu_context*), void (*simd)(u128*,uint8_t*),
             a.gpr[65]._u32[0] = 0;
             spu_ls_write128(&a, 0x8040, bound);
         }
+#ifdef K3_POST_81E80
+        FILE* input = NULL;
+        if (fixtures && n < 8) {
+            char path[4096];
+            int len = snprintf(path, sizeof path, "%s/%s-%d.ls", fixtures,
+                               counter == 39 ? "4C68" : "54C8", n);
+            assert(len > 0 && (size_t)len < sizeof path);
+            input = fopen(path, "rb");
+            if (input) {
+                assert(fread(a.gpr, sizeof a.gpr, 1, input) == 1);
+                assert(fread(a.ls, SPU_LS_SIZE, 1, input) == 1);
+            }
+        }
+#endif
         memcpy(&b, &a, sizeof a);
         b.ls = b.ls_store;
 #ifdef K3_POST_5A60
@@ -122,7 +164,21 @@ static void check(void (*original)(spu_context*), void (*simd)(u128*,uint8_t*),
         assert(csr == _mm_getcsr());
         assert(!memcmp(a.gpr, b.gpr, sizeof a.gpr));
         assert(!memcmp(a.ls, b.ls, SPU_LS_SIZE));
+#ifdef K3_POST_81E80
+        if (input) {
+            assert(fread(b.gpr, sizeof b.gpr, 1, input) == 1);
+            assert(fread(b.ls, SPU_LS_SIZE, 1, input) == 1);
+            assert(fgetc(input) == EOF);
+            fclose(input);
+            assert(!memcmp(a.gpr, b.gpr, sizeof a.gpr));
+            assert(!memcmp(a.ls, b.ls, SPU_LS_SIZE));
+            ++replayed;
+        }
+#endif
     }
+#ifdef K3_POST_81E80
+    if (fixtures) printf("r%u: %d captured rows matched\n", counter, replayed);
+#endif
 #ifdef K3_POST_5A60
     printf("512 synthetic rows, thread CPU: lifted %.3f ms, SIMD %.3f ms\n",
            reference_ns / 1e6, native_ns / 1e6);
@@ -141,19 +197,23 @@ for name, (counter, loops) in cases.items():
         code = "#define K3_TRANSPOSE_KERNEL\n" + code
     if name == "k3_wws_01184580":
         code = "#define K3_POST_5A60\n" + code
-    calls = ["check_fp();"] if name in ("motion_blur", "k3_wws_01184580") else []
+    if name == "k3_wws_01181e80":
+        code = "#define K3_POST_81E80\n" + code
+    calls = ["check_fp();"] if name in ("motion_blur", "k3_wws_01184580", "k3_wws_01181e80") else []
     for pc, step in loops.items():
         function = f"{folder.name}_spu_func_0000{pc}"
         start = source.index(f"void {function}(")
-        if pc == "5A60":
-            begin = source.index("loc_00005A60:")
+        if pc in ("5A60", "4C68", "54C8"):
+            begin = source.index(f"loc_0000{pc}:")
             code += f"void {function}(spu_context* ctx) {{\n"
-            code += source[begin:source.index("after_5A60:", begin)] + "after_5A60: return;\n}\n"
+            code += source[begin:source.index(f"after_{pc}:", begin)] + f"after_{pc}: return;\n}}\n"
         elif pc == "4638" or name == "mlaa":
             code += source[start:source.index(f"after_{pc}:", start)] + f"after_{pc}: return;\n}}\n"
         else:
             code += source[start:source.index("\n}", start) + 2] + "\n"
         reg = 6 if pc == "5830" else 7 if pc in ("5700", "5D48", "5F38") else counter
+        if pc == "54C8":
+            reg = 41
         if name == "mlaa":
             reg = {"7938": 13, "9340": 39, "96C8": 15, "9C80": 70}[pc]
         if name == "transpose" and pc == "6DA8":

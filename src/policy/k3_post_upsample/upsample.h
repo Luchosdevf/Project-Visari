@@ -23,6 +23,15 @@ static inline __m128i up_shuffle(__m128i a, __m128i b, __m128i mask)
 #ifdef K3_POST_KERNEL
 #include "../fi_vector.h"
 #include "../post_float.h"
+#ifdef K3_POST_81E80
+/* Signed SPU comparison key: flush exponent zero, retain exponent 255. */
+static inline __m128i post_order_key(__m128i bits)
+{
+    __m128i mag = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
+    return _mm_and_si128(_mm_cmpgt_epi32(mag, _mm_set1_epi32(0x007fffff)),
+                         _mm_sign_epi32(mag, bits));
+}
+#endif
 #ifdef K3_POST_5A60
 /* CFLTS 173: truncate with no scale. CVTT returns INT_MIN on overflow
  * and on exponent 255. Flip that sentinel only for positive overflow;
@@ -101,6 +110,8 @@ static inline int up_enabled(const spu_context* ctx)
         /* Each MLAA loop also checks its own bit, see MLAA_CONTINUE. */
 #elif defined(K3_POST_5A60)
         const char* option = getenv("PS3_K3_POST_5A60");
+#elif defined(K3_POST_81E80)
+        const char* option = getenv("PS3_K3_POST_81E80");
 #elif defined(K3_TRANSPOSE_KERNEL)
         const char* option = getenv("PS3_K3_TRANSPOSE_KERNEL");
 #elif defined(K3_GEOMETRY_SIMD)
@@ -146,7 +157,7 @@ static inline FILE* up_replay_begin(const char* pc, const spu_context* ctx, unsi
     }
     return f;
 }
-#define UP_RUN(pc) do { if (up_enabled(ctx)) { \
+#define UP_REPLAY_RUN(pc, exit_loop) do { if (up_enabled(ctx)) { \
     static unsigned captures; \
     FILE* fixture = up_replay_begin(#pc, ctx, &captures); \
     UP_DISPATCH(pc)(ctx->gpr, ctx->ls); \
@@ -155,9 +166,14 @@ static inline FILE* up_replay_begin(const char* pc, const spu_context* ctx, unsi
         fwrite(ctx->ls, 1, SPU_LS_SIZE, fixture); \
         fclose(fixture); \
     } \
-    SPU_RET(ctx); \
+    exit_loop; \
 } } while (0)
+#define UP_RUN(pc) UP_REPLAY_RUN(pc, SPU_RET(ctx))
+#ifdef K3_POST_81E80
+#define UP_CONTINUE(pc) UP_REPLAY_RUN(pc, goto after_##pc)
+#else
 #define UP_CONTINUE(pc) do { if (up_enabled(ctx)) { up_##pc(ctx->gpr, ctx->ls); goto after_##pc; } } while (0)
+#endif
 #define MLAA_CONTINUE(pc,bit) do { if (mlaa_kernel_mask() & (bit)) UP_CONTINUE(pc); } while (0)
 #else
 #define UP_RUN(pc) ((void)0)

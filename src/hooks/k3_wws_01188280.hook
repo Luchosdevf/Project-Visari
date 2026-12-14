@@ -1,0 +1,11 @@
+sha256 f81d246fa1e335d99d2702965baca7d03b397d2ac2f92f30d418e2b9c8519a65
+@@ 5 0
+void k3_post_trace_enter(const spu_context*, uint32_t);
+void k3_post_trace_return(const spu_context*, uint32_t);
+
+@@ 6 0
+        k3_post_trace_enter(ctx, 0x4350c202u);
+@@ 101 0
+        k3_post_trace_return(ctx, 0x4350c202u);
+@@ 139 0
+        k3_post_trace_return(ctx, 0x4350c202u);

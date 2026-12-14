@@ -99,6 +99,49 @@ motion_blur` passed 7M FP lane and 1,536 GPR/LS comparisons.
 only (17,900 jobs/run). All 16 captured states matched in replay, but the
 pooled 1% low worsened and b1 peaked at 180.65 ms. Keep opt-in.
 
+### Measuring 01181E80 and 01188280 directly
+
+On `361f221`, add stack/link-matched body spans for both jobs. The
+100-interval `post2-inventory` recorded 800 and 600 bodies at 4.14 and
+2.44 aggregate CPU ms/interval. Its 2,374 major faults preclude using
+136.93/164.15/171.83 ms as a warm baseline. The slowest tenth of matched
+Unlock waits still had 13.57 ms/link without an instrumented post body.
+
+`-DK3_ZEN3_POST_81E80=ON` requires `K3_ZEN3_POST=ON` and enables experimental
+row loops 4C68 and 54C8. The lifted initial test handles empty rows. Only the
+channel-free back edges use the private LS kernels. Signed integer comparison
+keys flush exponent zero and retain exponent 255. `PS3_K3_POST_81E80=0`
+selects the lifted loops in the same Zen 3 object. Clear the build option
+with `cmake -S . -B build -U K3_ZEN3_POST_81E80` to restore the SSE4.1 object.
+
+Same isolated warm campaign route as above. `row81` ran a1,b1,b2,a2 at
+100 intervals each, runtime switch 0 vs 1 within the Zen 3 build.
+`rowbuild` ran b1,a1,a2,b2 at 150 each, SSE4.1 vs Zen 3 with kernels, no
+runtime override. Percentiles pooled per variant. Body CPU and attributed
+Unlock wait are ms/interval; coverage is union wall ms/matched link.
+
+| Prefix | CPU / coverage / Unlock | Mean/p95/p99/max ms | Flips/s / low | FIFO CPU / GPU ms | Draws | Submit/fence/NV0039 ms | Major faults 1/2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| row81-a | 2.85 / 0.955 / 25.20 | 136.72/163.20/178.89/188.47 | 7.314 / 5.44 | 71.64 / 20.20 | 1521.9 | 7.58/27.30/1.42 | 2/10 |
+| row81-b | 1.04 / 0.390 / 24.59 | 135.50/159.53/172.86/175.14 | 7.380 / 5.73 | 72.07 / 20.25 | 1518.8 | 7.50/27.29/1.41 | 64/3 |
+| rowbuild-a | 4.04 / 1.391 / 30.02 | 132.08/161.08/172.09/210.07 | 7.571 / 5.30 | 67.69 / 18.70 | 1423.1 | 6.76/24.52/1.44 | 9/3 |
+| rowbuild-b | 1.05 / 0.431 / 30.02 | 132.87/160.21/170.28/176.32 | 7.526 / 5.76 | 68.82 / 18.64 | 1425.7 | 6.69/24.15/1.37 | 21/16 |
+
+Keep off: body CPU fell in every pair but both build comparisons lost
+throughput. Worst `rowbuild-a1` interval (#56) had a 33.13 ms Unlock wait
+and no major fault. `row81-restored` (150, default) ran 130.34/158.62/166.01
+ms, 7.672 flips/s, 5.87 low, 29.88 ms Unlock and zero major faults. No
+lost trace/CPU samples or FIFO parks ≥90 ms. Transfer byte counts unavailable.
+Next correlate Upsample dispatch gaps with worker scheduling and DMA.
+
+CTest 3/3, 22,752 leaf comparisons, 9M lane comparisons and 1,024 synthetic
+row checks (GPR, LS, MXCSR). For private replay, set `PS3_K3_CAPTURE_KERNELS`
+to a fresh directory with the option enabled, then run
+`K3_REPLAY_ROWS=/path/to/fixtures python3 tests/test_blurs.py k3_wws_01181e80`.
+`row81-replay` (40 intervals, 7.710 flips/s, 129.70/147.04/152.32 ms)
+matched eight 54C8 captures against the lifted rows; no real 4C68 samples
+were captured. This does not establish full-frame parity.
+
 ## What releases Gfx.Post.Unlock?
 
 Run `python3 profiling/post_dependency.py 100 build/captures/warm-integrated-resume`

@@ -11,6 +11,7 @@ LOOPS = {
     "k3_wws_skinning": ("53F8", "5868", "5D48", "5F38"),
     "k3_wws_01100f00": ("4638",),
     "k3_wws_01184580": ("5A60",),
+    "k3_wws_01181e80": ("4C68", "54C8"),
     "upsample": ("5368", "5668"),
     "motion_blur": ("5258", "5370", "5700"),
     "vignette": ("53F0",),
@@ -67,16 +68,24 @@ def fixed_shuffle(a, b, mask):
 def emit(source, pc, masks=None, convert=False):
     # Most loops occur both inline and as a standalone trampoline target.
     # Fail the build on control-flow changes rather than silently skipping work.
-    condition = "==" if pc in ("4638", "5A60") else "!="
+    row_test = {"4C68": "5424", "54C8": "5CE4"}.get(pc)
+    condition = "==" if row_test or pc in ("4638", "5A60") else "!="
     tail = f"after_{pc}:" if condition == "==" or pc in LOOPS["mlaa"] else r"        SPU_RET\(ctx\);"
     if pc == "5390":
         tail = re.escape("        { ctx->pc = 0x5570; g_spu_trampoline_fn = k3_post_depth_of_field_spu_func_00005570; return; }")
     copies = re.findall(
         rf"loc_0000{pc}:\n(.*?)        if \(ctx->gpr\[(\d+)\]\._u32\[0\] {condition} 0\) goto loc_0000{pc};\n{tail}",
         source, re.S)
-    if len(copies) != (1 if pc in ("5370", "5A60") else 2) or len(set(copies)) != 1:
+    if len(copies) != (1 if row_test or pc in ("5370", "5A60") else 2) or len(set(copies)) != 1:
         raise ValueError(f"Unexpected loop shape at {pc}")
     text, counter = copies[0]
+    if row_test:
+        # The original initial test still handles empty rows. Enter only
+        # on the back edge, then run through the final comparison.
+        label = f"loc_0000{row_test}:\n"
+        if text.count(label) != 1 or text.count("spu_ls_write128(") != 5:
+            raise ValueError(f"Unexpected row loop at {pc}")
+        text = text.replace(label, "")
     if pc == "5A60":
         # Initial entry jumps directly to the test. Only accelerate the
         # back edge; keep the original first test and standalone trampoline.
@@ -151,7 +160,7 @@ def emit(source, pc, masks=None, convert=False):
             expr = f"_mm_or_si128(_mm_andnot_si128({rest[0]}, {a}), _mm_and_si128({rest[0]}, {b}))"
         elif op == "ai":
             expr = f"_mm_add_epi32({a}, _mm_set1_epi32({b}))"
-        elif op == "rotmi" and b in ("-4", "-5", "-6", "-16"):
+        elif op == "rotmi" and b in ("-3", "-4", "-5", "-6", "-16"):
             expr = f"_mm_srli_epi32({a}, {-int(b)})"
         elif op == "shli" and b == "16":
             expr = f"_mm_slli_epi32({a}, 16)"
@@ -161,8 +170,14 @@ def emit(source, pc, masks=None, convert=False):
             expr = f"_mm_cmpeq_epi32({a}, _mm_setzero_si128())"
         elif op == "ceqh":
             expr = f"_mm_cmpeq_epi16({a}, {b})"
-        elif pc == "5A60" and op == "shlqbyi" and b == "0":
+        elif (row_test or pc == "5A60") and op == "shlqbyi" and b == "0":
             expr = a
+        elif row_test and op == "fcgt":
+            expr = f"_mm_cmpgt_epi32(post_order_key({a}), post_order_key({b}))"
+        elif row_test and op == "cuflt" and b == "155":
+            expr = f"post_uint({a}, 0)"
+        elif row_test and op in ("ilhu", "ila", "fsmbi"):
+            expr = f"spu__x8_ld(spu_{op}({a}))"
         elif pc == "5A60" and op == "cflts" and b == "173":
             expr = f"post_trunc_sat({a})"
         elif op in ("rotqbii", "shlqbii", "ori") and b == "0":
