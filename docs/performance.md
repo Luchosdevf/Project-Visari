@@ -1,5 +1,8 @@
 # Campaign and Botzone measurement notes
 
+See [native renderer measurements](native-renderer.md) for `nrab`, `nridx`,
+`nrfast`, `nrrev` and private command, index and texture replay coverage.
+
 ## Draw analysis, step attribution and fiber stalls (base `263bb15`)
 
 Linux, no CMake build type, launcher FXAA, isolated no-video QA route,

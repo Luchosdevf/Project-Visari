@@ -66,3 +66,27 @@ from 11.90 to 8.37 ms. FIFO CPU fell from 53.51 to 49.61 ms while link
 wait rose from 23.07 to 24.98 ms. GPU time remained around 19.5 ms.
 These measurements overlap. The largest remaining CPU-side group in
 `nrrev-14` was textures/feedback (25.15 ms including 5.70 ms of waits).
+
+## Differential checks (`b32945e`)
+
+The recorded interval is a correctness sample, not a timing sample.
+`nr-tex` used a 12-interval campaign route; `nr-tex-bot` used 40 intervals
+and showed deployed Botzone gameplay. Both used hybrid, launcher FXAA,
+`build/bot-nav/spirv`, temporary HDD1 and CPU samples.
+
+| Capture | Methods | Transform packets | U16 references / unique | Levels / decoded bytes |
+|---|---:|---:|---:|---:|
+| `nr-tex` | 133559 | 7974 | 789561 / 383634 | 253 / 21133368 |
+| `nr-tex-bot` | 163479 | 7127 | 1256922 / 653094 | 332 / 17898416 |
+
+All three comparisons matched. The campaign texture data also matched
+with `PS3_RSX_VECTOR_FP16=1` in the replay process. Flipping one bit in
+the last decoded level caused rejection at method 133308. The earlier
+`nr-ref`, `nr-bot`, `nr-index` and `nr-bot-index` samples covered the
+dispatcher and, for the latter two, U16 remapping only.
+
+CTest passed 7/7, including restart and contiguous draws, and the pinned
+SDK regenerated identically. Eight synthetic Vulkan readbacks matched
+with fused indices toggled. They do not establish coverage of the fast
+path in every scene. Keep hybrid opt-in until guest publications and
+rendered attachments can be compared on the same recorded gameplay inputs.
