@@ -5,12 +5,15 @@ stage=${1:-5}
 export PS3_K3_VERTEX_BACKOFF=0
 export PS3_K3_LIGHT_VISIBILITY=0
 export PS3_K3_DRAW_TEXTURES=0
+export PS3_K3_FAST_LAUNCH=0
 case "$stage" in
+    6f) export PS3_SPU_DIRECT_LOOKUP=1 ;&
+    6e) export PS3_K3_FAST_LAUNCH=1 ;&
     6d) export PS3_K3_DRAW_TEXTURES=1 ;&
     6c) stage=6; export PS3_K3_VERTEX_BACKOFF=1 PS3_K3_LIGHT_VISIBILITY=1 ;;
     [0-6]) ;;
     6b|6b-postref|6b-fullhash|6b-snapshot) stage=6; export PS3_K3_VERTEX_BACKOFF=1 ;;
-    *) echo 'Usage: bash scripts/native.sh 0..6|6b|6c|6d|6b-postref|6b-fullhash|6b-snapshot [DISC_ROOT]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/native.sh 0..6|6b|6c|6d|6e|6f|6b-postref|6b-fullhash|6b-snapshot [DISC_ROOT]' >&2; exit 2 ;;
 esac
 disc=${2:-"$root/.local/no-video"}
 export PS3_K3_GUARD_FIBERS=1 GCM_FIFO_CUSTOM=1 GCM_FIFO_PARK_RESYNC=0

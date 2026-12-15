@@ -1,0 +1,23 @@
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -65,2 +65,20 @@
+     extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
++    /* The policy never resets the host stack or terminates at LS zero.
++     * At host depth zero other images also cannot reset the stack, but
++     * must still take the normal LS-zero path. Preserve the recent-PC
++     * ring above, the step counter and the dynamic flow watch. */
++    static SPU_THREAD_LOCAL int fast_launch = -1;
++    if (fast_launch < 0) {
++        const char* opt = getenv("PS3_K3_FAST_LAUNCH");
++        fast_launch = opt && opt[0] == '1' && !opt[1] &&
++            !getenv("SPU_NO_LS0_END") && !getenv("SPU_EXITTRACE") &&
++            !getenv("SPU_STEPTRACE") && !getenv("SPU_JOBDRAIN");
++    }
++    if (fast_launch && (ctx->policy_mode ||
++            (!ctx->host_depth && (ctx->pc & SPU_LS_MASK))) &&
++            g_pm_flow_ctx != (void*)ctx) {
++        ++ctx->steps;
++        return;
++    }
++
+     spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);

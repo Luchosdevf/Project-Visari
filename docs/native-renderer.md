@@ -20,6 +20,36 @@ checkpoint selection is injected. Close the game before changing level.
 | 6b | Same as 6, with temporary serial decoding after missed wakeups or long joins |
 | 6c | Same as 6b, plus Vulkan occlusion queries for single-quad light proxies |
 | 6d | Same as 6c, plus one fragment texture descriptor snapshot per draw |
+| 6e | Same as 6d, plus a fast SPU launch check |
+| 6f | Same as 6e, plus direct SPU function lookup (experimental) |
+
+### FIFO producer dispatch (base `52f50a4`)
+
+Warm isolated no-video campaign, temporary HDD1, `build/bot-nav/spirv`,
+launcher FXAA, CPU sampling, 100 intervals per capture. Compare within
+each series only. `launch-d1/12/13/d4` ABBA tested 6d vs
+`PS3_K3_FAST_LAUNCH=1`: avoid inactive diagnostics and impossible stack
+resets for policy steps or depth-zero nonzero PCs. Keep step accounting,
+PC history, live flow watches, interrupts and all FIFO publication points.
+`directspu-11/d2/d3/14` BAAB tested 6e vs the SDK's existing
+`PS3_SPU_DIRECT_LOOKUP=1`. Controls omitted the tested variable.
+
+| Metric (ms unless specified) | 6d → 6e | 6e → 6f |
+| --- | --- | --- |
+| Sampled launch / lookup CPU respectively | 12.42 → 8.07 | 11.70 → 5.92 |
+| FIFO wall/CPU/link | 65.53/46.37/25.57 → 65.01/46.09/24.52 | 64.89/46.01/24.86 → 65.27/46.33/24.25 |
+| Mean/p95/p99/max | 94.53/112.06/116.80/120.86 → 92.90/111.37/119.21/124.43 | 93.16/109.36/113.41/116.46 → 92.97/109.69/114.61/125.06 |
+| Flips/s and 1% low | 10.579/8.39 → 10.765/8.10 | 10.734/8.64 → 10.757/8.16 |
+| Submit/fence/NV0039 | 3.35/18.35/1.26 → 3.28/18.15/1.28 | 3.36/18.21/1.27 → 3.31/18.12/1.27 |
+| GPU/busy | 19.62/26.95% → 19.57/27.15% | 19.58/27.15% → 19.50/27.25% |
+| Draws per interval / total presents | 1398/329 → 1393/326 | 1397/328 → 1395/331 |
+
+Five acknowledged inputs each, uploads 15.20–15.21 MiB and feedback
+95.34 MiB per interval. No sampled major faults, trace/CPU losses or
+≥90 ms parks. Both candidate maxima included a wait at 11A50878
+without a matched writer and a geometry wait at 11A60BB4. Investigate
+that pair before promotion. Keep both opt-in: worse tail latency, no
+interactive or pixel comparison. Pinned SDK replay and CTest 7/7 passed.
 
 ### Draw texture descriptors (base `b23966c`)
 
