@@ -17,6 +17,14 @@ checkpoint selection is injected. Close the game before changing level.
 | 4 | Direct mapped scene composition, paired blur jobs and eligible parallel motion/DoF loops (`K3_POST_COMPUTE=ON`, Zen 3 post and Vulkan) |
 | 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
 | 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
+| 6b | Same as 6, with temporary serial decoding after missed wakeups or long joins |
+
+Manual level 6 after `56f1f49`: clean exit, occasional FPS drops, no
+reported graphical issues. The log does not attribute the drops. Compare
+`./scripts/native.sh 6b` with `6` in the same scene. Level 6b skips the next
+8 eligible helper wakeups after an unclaimed job, 32 after a join of at
+least 100 µs or 128 after a join of at least 1 ms. It always finishes
+the current draw first. `[vertex-backoff]` reports sampled decisions.
 
 Manual startup failure (`92eb4bc`, level 6): SIGABRT during `cellPadInit`
 in SDL2-compat `SDL_NumJoysticks`. The core had no vertex helper thread,

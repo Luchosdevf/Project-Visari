@@ -1,0 +1,65 @@
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -2392,6 +2392,8 @@
+     u32 threshold;
+     int dynamic, running;
+     u32 next;
++    /* FIFO-owned. Count eligible draws, independent of repeated presents. */
++    u32 adaptive, cooldown, late, slow;
+ } decode_worker = { .lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+ 
+ /* The draw owner can finish the entire job before a busy worker wakes.
+@@ -2443,6 +2445,10 @@
+         if (decode_worker.dynamic && a->desc.type && a->desc.size &&
+             (a->desc.frequency > 1 || a->desc.type > 7 || a->desc.size > 4)) return 0;
+     }
++    if (decode_worker.cooldown) {
++        --decode_worker.cooldown;
++        return 0;
++    }
+     if (!decode_worker.live) {
+         if (pthread_create(&decode_worker.thread, NULL, dc_worker_main, NULL)) {
+             decode_worker.threshold = 0;
+@@ -2465,15 +2471,32 @@
+         pthread_cond_signal(&decode_worker.cv);
+         pthread_mutex_unlock(&decode_worker.lock);
+         int ok = decode_worker.dynamic ? dc_decode_chunks() : dc_decode_range(0, dc.n_refs / 2);
++        const uint64_t join = decode_worker.adaptive ? ps3_ft_now() : 0;
+         pthread_mutex_lock(&decode_worker.lock);
+         if (decode_worker.dynamic && decode_worker.pending && !decode_worker.running) {
+             /* No worker has borrowed dc. Cancel the unclaimed wakeup. */
+             decode_worker.pending = 0;
+             decode_worker.ok = 1;
++            if (decode_worker.adaptive) {
++                decode_worker.cooldown = 8;
++                ++decode_worker.late;
++            }
+         }
+         while (decode_worker.pending) pthread_cond_wait(&decode_worker.cv, &decode_worker.lock);
+         ok &= decode_worker.ok;
+         pthread_mutex_unlock(&decode_worker.lock);
++        if (decode_worker.adaptive) {
++            const uint64_t ns = ps3_ft_now() - join;
++            if (ns >= 100000) {
++                decode_worker.cooldown = ns >= 1000000 ? 128 : 32;
++                ++decode_worker.slow;
++            }
++            const u32 events = decode_worker.late + decode_worker.slow;
++            if (decode_worker.cooldown && (events <= 3 || !(events % 256)))
++                fprintf(stderr, "[vertex-backoff] late=%u slow=%u join_us=%llu skip=%u\n",
++                        decode_worker.late, decode_worker.slow,
++                        (unsigned long long)(ns / 1000), decode_worker.cooldown);
++        }
+         return ok;
+     }
+ #endif
+@@ -3729,6 +3752,9 @@
+     decode_worker.threshold = parallel ? (u32)strtoul(parallel, NULL, 10) : 0;
+     const char* chunks = getenv("PS3_K3_VERTEX_CHUNKS");
+     decode_worker.dynamic = chunks && !strcmp(chunks, "1");
++    const char* backoff = getenv("PS3_K3_VERTEX_BACKOFF");
++    decode_worker.adaptive = decode_worker.dynamic && backoff && !strcmp(backoff,"1");
++    decode_worker.cooldown = decode_worker.late = decode_worker.slow = 0;
+ #endif
+     g.vp_cb = (u8*)calloc(1, ENG_VP_CB_BYTES);
+     if (!g.vp_cb) return -1;
