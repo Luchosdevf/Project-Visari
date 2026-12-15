@@ -17,7 +17,7 @@ def main():
     parser.add_argument("capture", type=Path, help="new capture directory")
     parser.add_argument("--capture-stream", action="store_true",
                         help="save one private RSX dispatcher frame for visari-replay")
-    parser.add_argument("-n", type=int, choices=(12, 40, 60, 100, 150), default=40)
+    parser.add_argument("-n", type=int, choices=(12, 40, 60, 100, 150, 240), default=40)
     parser.add_argument("--qa", type=Path, required=True, help="private fixture with disc/ and hdd0/")
     parser.add_argument("--prime", type=Path, default=BUILD/"spirv-cache")
     parser.add_argument("--cold", action="store_true")

@@ -174,6 +174,8 @@ static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* wake = getenv("PS3_K3_FIFO_WAKE");
     const bool fifo_wake = wake && wake[0] == '1';
+    const char* fast = getenv("PS3_K3_FIFO_FAST_POLL");
+    const bool fast_poll = fast && !strcmp(fast, "1");
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "Project Visari — Killzone 3 (BCUS98234)";
 
@@ -186,17 +188,33 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     unsigned  last_flip = 0;
     ULONGLONG next_tick = GetTickCount64();
+    const char* trace = getenv("PS3_K3_HUD_TRACE");
+    const bool trace_stalls = trace && !strcmp(trace, "1");
+    ULONGLONG checkpoint = next_tick;
+    auto stage_done = [&](const char* stage) {
+        if (!trace_stalls) return;
+        const auto end = GetTickCount64();
+        if (end - checkpoint >= 250)
+            fprintf(stderr, "[frame-stall] stage=%s ms=%llu last_flip=%u\n",
+                    stage, (unsigned long long)(end - checkpoint), last_flip);
+        checkpoint = end;
+    };
 
     for (;;) {
-        if (post_link_event) WaitForSingleObject(post_link_event, 4);
-        else if (fifo_wake) cellGcm_fifo_kick_wait(4);
-        else Sleep(4);
+        // Poll for new work more often after boot. Only next_tick drives
+        // VBlank; do not synthesize flips or advance a parked FIFO.
+        const unsigned delay = fast_poll && last_flip ? 2 : 4;
+        if (post_link_event) WaitForSingleObject(post_link_event, delay);
+        else if (fifo_wake) cellGcm_fifo_kick_wait(delay);
+        else Sleep(delay);
+        stage_done("wait");
         ULONGLONG now = GetTickCount64();
 
         int fired = 0;
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
             cellGcmTickVBlank();
             cellGcmTickFlip();
+            stage_done("tick");
             /* Present a pending flip BEFORE draining any further. The flip
              * fires at a get==put frame boundary on the guest thread, so the
              * batch held right now is exactly the completed frame; presenting
@@ -204,12 +222,14 @@ static DWORD WINAPI frame_clock(LPVOID)
              * mixed one. */
             if (rsx_ok && cellGcm_take_flip_pending()) {
                 present_guest_frame();
+                stage_done("present");
                 last_flip = cellGcm_flip_request_count();
             }
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
             if (rsx_ok) cellGcm_rsx_process_fifo();
+            stage_done("fifo");
             next_tick += 16;             /* ~60 Hz */
             fired++;
         }
@@ -222,12 +242,15 @@ static DWORD WINAPI frame_clock(LPVOID)
         if (rsx_ok) {
             if (cellGcm_take_flip_pending()) {
                 present_guest_frame();
+                stage_done("present");
                 last_flip = cellGcm_flip_request_count();
             }
             cellGcm_rsx_process_fifo();
+            stage_done("fifo");
 
             if (rsx_backend_pump() != 0)
                 exit(EXIT_SUCCESS);
+            stage_done("pump");
             /* Present on a guest flip. A present on a fixed clock can catch the
              * drain mid-frame and flash a partial one. Before the first flip
              * present freely, so the window is not blank during boot. */
@@ -238,6 +261,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             } else if (fc == 0) {
                 rsx_backend_present();
             }
+            stage_done("present");
         }
     }
     return 0;

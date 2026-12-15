@@ -12,6 +12,9 @@
 #include <ctime>
 #include <glob.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -163,6 +166,32 @@ extern "C" const void* visari_hud(unsigned* width, unsigned* height, int rgba, i
     }
     if (!visible && !trace) return nullptr;
     const auto now = Clock::now();
+#ifdef __linux__
+    // Sample only traced window presentations. Resource deltas cover the
+    // whole process; thread CPU is specific to the presenter/FIFO worker.
+    if (trace) {
+        static rusage last{};
+        static timespec last_thread{};
+        rusage usage{};
+        timespec thread{};
+        if (!getrusage(RUSAGE_SELF, &usage) && !clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread)) {
+            if (previous != Clock::time_point{} && now - previous >= std::chrono::milliseconds(250)) {
+                const auto ms = [](timeval t) { return t.tv_sec*1000.0 + t.tv_usec/1000.0; };
+                std::fprintf(stderr, "[hud-stall] t=%.6f ms=%.2f presenter_ms=%.2f process_ms=%.2f "
+                             "major=%ld inblock=%ld oublock=%ld voluntary=%ld involuntary=%ld\n",
+                             std::chrono::duration<double>(now.time_since_epoch()).count(),
+                             std::chrono::duration<double, std::milli>(now-previous).count(),
+                             (thread.tv_sec-last_thread.tv_sec)*1000.0 + (thread.tv_nsec-last_thread.tv_nsec)/1e6,
+                             ms(usage.ru_utime) + ms(usage.ru_stime) - ms(last.ru_utime) - ms(last.ru_stime),
+                             usage.ru_majflt-last.ru_majflt,
+                             usage.ru_inblock-last.ru_inblock, usage.ru_oublock-last.ru_oublock,
+                             usage.ru_nvcsw-last.ru_nvcsw, usage.ru_nivcsw-last.ru_nivcsw);
+            }
+            last = usage;
+            last_thread = thread;
+        }
+    }
+#endif
     if (previous == Clock::time_point{}) {
         start = now;
         cpu_start = std::clock();

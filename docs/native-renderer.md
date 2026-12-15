@@ -24,6 +24,42 @@ checkpoint selection is injected. Close the game before changing level.
 | 6f | Same as 6e, plus direct SPU function lookup (experimental) |
 | 6g | Same as 6f, plus bounded PAUSE backoff on contested reservation locks |
 | 6h | Same as 6g, plus grouped arithmetic checks in Skinning and LightProbes |
+| 6i | Same as 6h, with a 2 ms outer FIFO wait after the first flip |
+
+### Campaign startup and FIFO cadence (base `1c301b0`)
+
+The 6h interactive log showed a 4,220.7 ms presentation gap about 14.6 s
+after the first FXAA scene copy. WAIT_SIGNAL also occurred without gaps.
+No causal attribution yet. `PS3_K3_HUD_TRACE=1` now records process I/O,
+major faults, CPU and presenter CPU on window gaps >=250 ms, plus long
+frame-clock stages (`[hud-stall]`, `[frame-stall]`). These are elapsed
+times including scheduling delays, not exclusive CPU times.
+
+Isolated warm no-video campaign, `--cpu --launcher-aa -n 240`, seed
+`build/bot-nav/spirv`. Use temporary HDD1 except `start-disk` and
+`final-6i`. Times in ms. Compare within rows only. Controls omitted
+the tested variable. No measured gameplay interval reproduced the gap.
+
+| Trial | Flips/s | Mean/p95/p99/max | 1% low | Presents |
+| --- | --- | --- | --- | --- |
+| `start-disk` → `visari-start-ram` | 11.621 → 11.463 | 86.05/106.49/114.43/116.70 → 87.24/109.63/118.01/121.94 | 8.67 → 8.33 | 379 → 387 |
+| `visari-poll` d1/12/13/d4, 4 → 1 ms | 11.260 → 11.466 | 88.81/109.45/115.04/119.48 → 87.22/110.50/117.47/129.96 | 8.58 → 8.20 | 782 → 911 |
+| `visari-two` 11/d2/d3/14, 4 → 2 ms | 11.329 → 11.457 | 88.27/110.11/118.21/124.12 → 87.28/107.23/116.61/122.37 | 8.29 → 8.38 | 792 → 867 |
+| `visari-prefault` d1/12/13/d4, 2 ms plus executable prefault | 11.513 → 11.445 | 86.86/107.63/113.73/117.20 → 87.37/107.50/113.12/119.26 | 8.65 → 8.60 | 856 → 868 |
+
+Reject RAM as a general fix despite removing four blocked cache write
+samples, 1 ms for tail latency, and prefault (313,560 KiB, 16.2–16.3 ms)
+for lower throughput. Retain 2 ms opt-in (`PS3_K3_FIFO_FAST_POLL=1`),
+same tick scheduling and guest synchronization. FIFO wall/CPU/link
+61.58/44.81/23.22 → 62.02/45.19/22.77, submit/fence/NV0039
+3.04/16.21/1.32 → 3.05/16.20/1.31, GPU 17.67/26.85% → 17.76/27.2%,
+~1,285 draws, 14.24–14.26 MiB uploads, 64.58 MiB feedback. Four major
+fault samples in poll-12, two in two-d2. No trace or CPU sample losses.
+Host presents are not unique frames. `final-6i` with HUD tracing: 11.497
+flips/s, 86.98/107.89/112.24/113.73, low 8.87, 429 presents. The final
+FIFO stage included the synchronous 8,600,378-span QA dump (4,872 ms
+stage, outside measurement); no such dump in the interactive log.
+CTest 7/7. Check the interactive startup again before promotion.
 
 ### Geometry kernels (base `839d13c`)
 
