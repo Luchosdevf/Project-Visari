@@ -28,7 +28,8 @@ static int blur_batch(spu_context* ctx, const uint32_t* code, size_t bytes,
         const char* v = getenv("PS3_K3_POST_VK");
         const char* effect = getenv("PS3_K3_POST_EFFECT");
         mode = !v || (effect && strcmp(effect,K3_POST_EFFECT)) ? 0 :
-               !strcmp(v,"verify-blur") ? 2 : !strcmp(v,"blur");
+               !strcmp(v,"verify-blur") ? 2 :
+               (!strcmp(v,"blur") || !strcmp(v,"pipeline"));
         const char* chain = getenv("PS3_K3_BLUR_CHAIN");
         if (mode && chain && !strcmp(chain,"1")) mode += 2;
         const char* flat = getenv("PS3_K3_BLUR_REPEAT");

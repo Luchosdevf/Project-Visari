@@ -17,6 +17,16 @@ typedef struct {
 void k3_record_texture(k3_texture info, const void* source, const void* decoded);
 u32 k3_checksum(const void* data, size_t bytes, u32 hash);
 
+/* Windows with no execution callbacks, vertex folding or upload cursors.
+ * Never coalesce across a window boundary, even for a nominally unused
+ * register. The caller retains the command mirror and FIFO order. */
+static inline int k3_state_packet(u32 first, u32 last)
+{
+    return (first >= 0x200 && last < 0xa80) ||
+           (first >= 0x1a00 && last < 0x1c00) ||
+           (first >= 0x1c10 && last < 0x1d70);
+}
+
 /* Only non-executing transform windows are eligible. No write to another
  * register, draw, semaphore, or FIFO control method may cross this block. */
 static inline int k3_transform_kind(u32 method, u32 count, u32 step)

@@ -59,7 +59,12 @@ if(K3_ZEN3_GEOMETRY)
                      COMPILE_OPTIONS -march=znver3)
         option(K3_PB_SELECTORS "Use precomputed PB.Geometry byte selectors" ${K3_NATIVE_5600G})
         if(K3_PB_SELECTORS)
-            set_property(SOURCE "${SPU_DIR}/k3_wws_0111cc80/spu_recomp.c" APPEND PROPERTY
+            # The two extra overlays are normally interpreted. When enabled
+            # by the experimental launcher, use the same descriptor selectors
+            # as PB.Geometry without changing the generated translation.
+            set_property(SOURCE "${SPU_DIR}/k3_wws_0111cc80/spu_recomp.c"
+                         "${SPU_DIR}/k3_wws_01140f00/spu_recomp.c"
+                         "${SPU_DIR}/k3_wws_010e4380/spu_recomp.c" APPEND PROPERTY
                          COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/src/policy/pb_selectors.h")
         endif()
     endif()

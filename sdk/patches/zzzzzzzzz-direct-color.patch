@@ -1,0 +1,136 @@
+--- a/libs/video/rsx_draw_engine.h
++++ b/libs/video/rsx_draw_engine.h
+@@ -28,6 +28,7 @@
+ #ifndef PS3RECOMP_RSX_DRAW_ENGINE_H
+ #define PS3RECOMP_RSX_DRAW_ENGINE_H
+ 
++#include <stddef.h>
+ #include "rsx_dispatch.h"
+ #include "rsx_primitives.h"
+ #include "rsx_texture_layout.h"
+@@ -266,6 +267,9 @@
+      * of consume(). Zero means the transfer AND the consumer succeeded. */
+     int (*depth_readback_mapped)(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+                                  rsx_be_depth_consume consume, void* context);
++    /* Source is valid only inside the synchronous consumer, after completion. */
++    int (*consume_color)(u32 handle, u32 x, u32 y, u32 w, u32 h, int fxaa,
++                         int (*consume)(void*, const u8*, size_t), void* context);
+ } rsx_draw_backend;
+ 
+ /* ---- the engine --------------------------------------------------------- */
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -824,6 +824,34 @@
+     if (last) cohere(location, offset, pitch, last, 1);
+ }
+ 
++typedef struct {
++    const eng_surface* surface;
++    u32 offset, width, height;
++} eng_color_destination;
++
++static int eng_publish_mapped(void* context, const u8* rows, size_t pitch)
++{
++    const eng_color_destination* d = context;
++    const eng_surface* s = d->surface;
++    if (pitch != (size_t)d->width * 4) return 0;
++    const int rgba = rsx_texture_argb_is_rgba();
++    for (u32 r = 0; r < d->height; ++r) {
++        u8* dst = (u8*)eng_guest_ptr(NULL,s->location,d->offset+r*s->pitch,(u32)pitch);
++        if (!dst) return 0;
++        const u8* src = rows + r*pitch;
++        if (s->fmt == RSX_BE_FMT_R32F) {
++            for (u32 x = 0; x < d->width; ++x) {
++                u32 value;
++                memcpy(&value,src+4*x,4);
++                value = __builtin_bswap32(value);
++                memcpy(dst+4*x,&value,4);
++            }
++        } else if (rgba) memcpy(dst,src,pitch);
++        else eng_row_convert(dst,src,d->width,0,1);
++    }
++    return 1;
++}
++
+ static int eng_read_surface_to_guest_impl(const eng_surface* s, u32 xb, u32 y,
+                                           u32 bytes, u32 h, int fxaa)
+ {
+@@ -833,6 +861,20 @@
+     if (y + h > s->h) h = s->h - y;
+     const u32 x = xb / bpp, skip = xb % bpp;
+     const u32 n = (skip + bytes + bpp - 1u) / bpp;
++    static int direct = -1;
++    if (direct < 0) {
++        const char* opt = getenv("PS3_K3_DIRECT_COLOR");
++        direct = opt && !strcmp(opt,"1");
++    }
++    if (direct && g.be->consume_color && !skip && bpp == 4 && bytes == n*4 &&
++        !s_guest_reader && !ps3_ft_memory_enabled() && !eng_coherence_log()) {
++        eng_color_destination dst = {s, offset, n, h};
++        const uint64_t started = rsx_profile_start();
++        g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_GUEST_REFERENCE);
++        const int ok = g.be->consume_color(s->handle,x,y,n,h,fxaa,eng_publish_mapped,&dst);
++        rsx_profile_end(RSX_PROFILE_COLOR_READBACK, bytes*h, started);
++        if (ok) return 1;
++    }
+     u8* rows = eng_coherence_buffer(n * bpp * h);
+     if (!rows) return 0;
+     const uint64_t read_start = rsx_profile_start();
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -3190,10 +3190,11 @@
+     } else vk_destroy_buffer(st);
+ }
+ 
+-static int vk_eng_readback_image(vk_eng_obj* o, u32 x, u32 y, u32 w, u32 h,
+-                                void* out, u32 out_pitch, int fxaa)
+-{
+-    if (!o || !out || !out_pitch || !w || !h || x + w > o->w || y + h > o->h) return 0;
++static int vk_eng_readback_to(vk_eng_obj* o, u32 x, u32 y, u32 w, u32 h,
++                              void* out, u32 out_pitch, int fxaa,
++                              int (*consume)(void*, const u8*, size_t))
++{
++    if (!o || !out || (!consume && !out_pitch) || !w || !h || x + w > o->w || y + h > o->h) return 0;
+     if (fxaa && (!rsx_vulkan_kz3_fxaa_active() ||
+                  o->fmt != VK_FORMAT_R8G8B8A8_UNORM || o->w != 1280 || o->h != 720))
+         return 0;
+@@ -3227,13 +3228,28 @@
+                     VK_LOG("scene FXAA: %u filtered scene copies\n", s_scene_fxaa.passes);
+             }
+             vk_invalidate(&st);
+-            for (u32 row = 0; row < h; row++)
+-                memcpy((u8*)out + (size_t)row * out_pitch, (const u8*)st.ptr + (size_t)row * tight, tight);
+-            success = 1;
++            if (consume) success = consume(out, st.ptr, tight);
++            else {
++                for (u32 row = 0; row < h; row++)
++                    memcpy((u8*)out + (size_t)row * out_pitch, (const u8*)st.ptr + (size_t)row * tight, tight);
++                success = 1;
++            }
+         }
+     }
+     vk_return_readback(&st, success);
+     return success;
++}
++
++static int vk_eng_readback_image(vk_eng_obj* o, u32 x, u32 y, u32 w, u32 h,
++                                 void* out, u32 out_pitch, int fxaa)
++{
++    return vk_eng_readback_to(o,x,y,w,h,out,out_pitch,fxaa,NULL);
++}
++
++static int vk_consume_color(u32 handle, u32 x, u32 y, u32 w, u32 h, int fxaa,
++                            int (*consume)(void*, const u8*, size_t), void* ctx)
++{
++    return vk_eng_readback_to(vk_eng_get(handle,VK_ENG_COLOR),x,y,w,h,ctx,0,fxaa,consume);
+ }
+ 
+ static void vk_eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
+@@ -4997,6 +5013,7 @@
+     .depth_readback_mapped = vk_eng_depth_readback_mapped,
+     .color_target_write   = vk_eng_color_target_write,
+     .readback_fxaa        = vk_eng_readback_fxaa,
++    .consume_color        = vk_consume_color,
+ };
+ 
+ static rsx_backend s_vulkan_backend = {

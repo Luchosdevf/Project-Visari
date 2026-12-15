@@ -1,5 +1,29 @@
 # Native renderer — Early Proof of Concept
 
+## Manual cumulative profile (base `c749245`)
+
+Run `./scripts/native.sh 5` from the project root after rebuilding the
+Linux executable. The default disc view is `.local/no-video`; an optional
+second argument selects another disc root. This is an interactive launch
+using the normal save directory, menus and controller. No pad script or
+checkpoint selection is injected. Close the game before changing level.
+
+| Level | Adds to the previous level |
+|---|---|
+| 0 | Reference renderer, FXAA by launcher default, batched reports |
+| 1 | Hybrid transforms and U16 compaction, direct state writes in selected non-executing windows; retain the RSX mirror |
+| 2 | Publish complete 32-bit color rows from completed Vulkan staging memory without an intermediate host image |
+| 3 | Reuse unchanged own-target snapshots; up to 128 retired texture slots within the existing 64 MiB budget |
+| 4 | Direct mapped scene composition, paired blur jobs and eligible parallel motion/DoF loops (`K3_POST_COMPUTE=ON`, Zen 3 post and Vulkan) |
+| 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
+
+Build only, no runtime or differential results for this profile. The previous
+2047 timing tails and scene composition costs are reasons to keep these
+levels opt-in. Use the preceding level to isolate a regression. The normal
+launcher does not select these levels. This is still a hybrid implementation:
+draw execution, unsupported packets, guest-visible transfers, some post jobs
+and SPU scheduling remain on the existing paths.
+
 Linux x86-64, base `a71ee2b`. `scripts/run.sh --renderer hybrid` opts into
 two synchronous substitutions. The default is `legacy`. The custom FIFO
 walker is a separate setting; `--fifo legacy` bypasses its packet path.

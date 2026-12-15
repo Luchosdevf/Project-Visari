@@ -1,0 +1,116 @@
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -108,6 +108,7 @@
+     rsx_be_format fmt;
+     u32 handle;
+     u32 feedback;          /* last immutable own-target copy, engine-owned */
++    int feedback_current;
+     u64 color_serial;       /* g.write_serial of the last colour write, or 0 */
+     int guest_dirty;        /* rendered since guest memory last got a copy   */
+ } eng_surface;
+@@ -194,6 +195,7 @@
+     int vector_readback;
+     int vector_z16;
+     int mapped_depth;
++    int retain_feedback;
+     eng_program_analysis programs[16];
+     eng_display_buffer display_buffers[8];
+ 
+@@ -641,6 +643,7 @@
+     s->w = want_w; s->h = want_h; s->fmt = want_fmt;
+     s->handle = handle;
+     s->color_serial = 0;
++    s->feedback_current = 0;
+     s->guest_dirty = 0;
+     if (slot == g.n_surfaces) g.n_surfaces++;
+     { static u32 logs = 0; if (PS3_LOG_FIRST(logs, 16))
+@@ -1001,6 +1004,7 @@
+         fprintf(stderr, "[rsx engine] guest_wrote %u:0x%08X %ux%u -> surface 0x%08X at %u,%u:"
+                         " %u non-zero pixels\n", location, offset, w, h, s->offset, x, y,
+                 eng_nonzero_pixels(rows, w * h, 4u));
++    g.surfaces[slot].feedback_current = 0;
+     g.be->color_target_write(g.be->user, s->handle, x, y, w, h, rows, w * 4u);
+ }
+ 
+@@ -1748,6 +1752,7 @@
+     const u64 serial = ++g.write_serial;
+     for (u32 i = 0; i < n_targets; i++) {
+         g.surfaces[targets[i]].color_serial = serial;
++        g.surfaces[targets[i]].feedback_current = 0;
+         g.surfaces[targets[i]].guest_dirty = 1;
+     }
+ }
+@@ -2878,12 +2883,15 @@
+             u32 k = 0;
+             while (k < n_targets && target_slots[k] != (u32)surface_at) k++;
+             if (k == n_targets) return eng_color_feedback_failure(u, s, &t);
++            if (g.retain_feedback && s->feedback_current && s->feedback)
++                feedback[k] = s->feedback;
+             if (!feedback[k]) {
+                 const uint64_t copy_start = rsx_profile_start();
+                 const u32 copy = g.be->color_snapshot(g.be->user, s->handle);
+                 if (!copy) return eng_color_feedback_failure(u, s, &t);
+                 if (s->feedback) g.be->texture_release(g.be->user, s->feedback);
+                 s->feedback = feedback[k] = copy;
++                s->feedback_current = 1;
+                 rsx_profile_end(RSX_PROFILE_COLOR_FEEDBACK, s->w*s->h*eng_transfer_bpp(s->fmt), copy_start);
+             }
+             if (g.be->surface_view) {
+@@ -3675,6 +3683,8 @@
+     g.program_cache = program_cache && !strcmp(program_cache, "1");
+     const char* mapped_depth = getenv("PS3_RSX_MAPPED_DEPTH");
+     g.mapped_depth = mapped_depth && !strcmp(mapped_depth, "1");
++    const char* retain = getenv("PS3_K3_RESIDENT_IMAGES");
++    g.retain_feedback = retain && !strcmp(retain, "1");
+ #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+     const char* vertex_batch = getenv("PS3_RSX_VERTEX_BATCH");
+     g.vertex_batch = vertex_batch && !strcmp(vertex_batch, "1") && __builtin_cpu_supports("avx2");
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -2454,7 +2454,8 @@
+  * same queue is ordered by image barriers, not by host fence waits. */
+ static u32 feedback_handles[8], feedback_count;
+ enum { VK_TEXTURE_POOL_SLOTS = 64, VK_TEXTURE_POOL_BYTES = 64 << 20 };
+-static vk_eng_obj s_texture_pool[VK_TEXTURE_POOL_SLOTS];
++static vk_eng_obj s_texture_pool[VK_TEXTURE_POOL_SLOTS * 2];
++static u32 s_pool_limit = VK_TEXTURE_POOL_SLOTS;
+ static VkDeviceSize s_texture_pool_bytes;
+ static int s_texture_pool_enabled;
+ static vk_buffer s_eng_upload_staging;
+@@ -2826,6 +2827,9 @@
+     s_vk_dedup_draw_state = dedup && *dedup == '1';
+     const char* pool = getenv("PS3RECOMP_VK_TEXTURE_POOL");
+     s_texture_pool_enabled = pool && *pool == '1';
++    const char* keep_images = getenv("PS3_K3_RESIDENT_IMAGES");
++    s_pool_limit = keep_images && !strcmp(keep_images,"1") ?
++                   VK_TEXTURE_POOL_SLOTS * 2 : VK_TEXTURE_POOL_SLOTS;
+     const char* r16 = getenv("PS3RECOMP_VK_R16_COMPUTE");
+     s_r16.enabled = r16 && *r16 == '1' && !getenv("RSX_ENGINE_TEX_DUMP");
+     const char* scene_mode = getenv("PS3_K3_SCENE_COMPUTE");
+@@ -2885,7 +2889,7 @@
+     for (;;) {
+         vk_eng_obj* free_slot = NULL;
+         vk_eng_obj* oldest = NULL;
+-        for (u32 i = 0; i < VK_TEXTURE_POOL_SLOTS; i++) {
++        for (u32 i = 0; i < s_pool_limit; i++) {
+             vk_eng_obj* slot = &s_texture_pool[i];
+             if (!slot->im.img) {
+                 if (!free_slot) free_slot = slot;
+@@ -2979,7 +2983,7 @@
+     if (s_texture_pool_enabled) {
+         vk_device_idle();
+         s_texture_pool_enabled = 0;
+-        for (u32 i = 0; i < VK_TEXTURE_POOL_SLOTS; i++)
++        for (u32 i = 0; i < s_pool_limit; i++)
+             vk_destroy_image(&s_texture_pool[i].im);
+         memset(s_texture_pool, 0, sizeof s_texture_pool);
+         s_texture_pool_bytes = 0;
+@@ -3295,7 +3299,7 @@
+     if (!hd) return 0;
+     vk_eng_obj* o = &s_eobj[hd];
+     if (s_texture_pool_enabled) {
+-        for (u32 i = 0; i < VK_TEXTURE_POOL_SLOTS; i++) {
++        for (u32 i = 0; i < s_pool_limit; i++) {
+             vk_eng_obj* slot = &s_texture_pool[i];
+             if (!slot->im.img || slot->batch_id > s_vk_batch_completed || slot->fmt != vf ||
+                 slot->w != w || slot->h != h || slot->depth != depth || slot->mips != mips ||

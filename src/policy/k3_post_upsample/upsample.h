@@ -214,6 +214,12 @@ static inline int post_gpu(spu_context* ctx, const uint32_t* code, size_t bytes,
         if (threshold) minimum = strtoul(threshold, NULL, 10);
         mode = !v || (job && strcmp(job, K3_POST_EFFECT)) ? 0 :
                !strcmp(v, "verify") ? 2 : !strcmp(v, "1");
+        /* The scene path owns Upsample, and the blur pair uses whole tiles.
+         * Don't fall through to a second queue request on a failed batch. */
+        if (v && !strcmp(v, "pipeline") && (!job || !strcmp(job, K3_POST_EFFECT)) &&
+            (!strcmp(K3_POST_EFFECT, "motion_blur") ||
+             !strcmp(K3_POST_EFFECT, "depth_of_field")))
+            mode = 1;
         const char* batch = getenv("PS3_K3_POST_GRID");
         if (mode == 2 && batch && !strcmp(batch,"1")) mode = 3;
     }
