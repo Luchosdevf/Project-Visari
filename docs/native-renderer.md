@@ -2,7 +2,7 @@
 
 ## Manual cumulative profile (base `c749245`)
 
-Run `./scripts/native.sh 5` from the project root after rebuilding the
+Run `./scripts/native.sh 6` from the project root after rebuilding the
 Linux executable. The default disc view is `.local/no-video`; an optional
 second argument selects another disc root. This is an interactive launch
 using the normal save directory, menus and controller. No pad script or
@@ -16,8 +16,13 @@ checkpoint selection is injected. Close the game before changing level.
 | 3 | Reuse unchanged own-target snapshots; up to 128 retired texture slots within the existing 64 MiB budget |
 | 4 | Direct mapped scene composition, paired blur jobs and eligible parallel motion/DoF loops (`K3_POST_COMPUTE=ON`, Zen 3 post and Vulkan) |
 | 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
+| 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
 
-Build only, no runtime or differential results for this profile. The previous
+Manual level 5 feedback (`634b772`): higher FPS peaks, no observed visual
+issues. No sustained FPS or percentile measurements. Level 6 uses the same
+FIFO owner for all Vulkan calls and lets it finish without waiting for an
+unclaimed job. Compare with level 5 for stutter and geometry errors.
+No automated gameplay or differential results for this profile. The previous
 2047 timing tails and scene composition costs are reasons to keep these
 levels opt-in. Use the preceding level to isolate a regression. The normal
 launcher does not select these levels. This is still a hybrid implementation:

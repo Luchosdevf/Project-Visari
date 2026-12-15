@@ -1,0 +1,84 @@
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -2390,7 +2390,23 @@
+     pthread_t thread;
+     int live, pending, stop, ok;
+     u32 threshold;
++    int dynamic, running;
++    u32 next;
+ } decode_worker = { .lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
++
++/* The draw owner can finish the entire job before a busy worker wakes.
++ * Only the allocation cursor is shared during decode. Publication and
++ * retirement of the immutable plan are protected by the worker lock. */
++static int dc_decode_chunks(void)
++{
++    const u32 count = dc.n_refs;
++    for (;;) {
++        const u32 first = __atomic_fetch_add(&decode_worker.next, 256u, __ATOMIC_RELAXED);
++        if (first >= count) return 1;
++        const u32 end = count - first < 256u ? count : first + 256u;
++        if (!dc_decode_range(first, end)) return 0;
++    }
++}
+ 
+ static void* dc_worker_main(void* unused)
+ {
+@@ -2400,9 +2416,12 @@
+         while (!decode_worker.pending && !decode_worker.stop)
+             pthread_cond_wait(&decode_worker.cv, &decode_worker.lock);
+         if (decode_worker.stop) break;
++        decode_worker.running = 1;
+         pthread_mutex_unlock(&decode_worker.lock);
+-        int ok = dc_decode_range(dc.n_refs / 2, dc.n_refs);
++        int ok = decode_worker.dynamic ? dc_decode_chunks() :
++                 dc_decode_range(dc.n_refs / 2, dc.n_refs);
+         pthread_mutex_lock(&decode_worker.lock);
++        decode_worker.running = 0;
+         decode_worker.ok = ok;
+         decode_worker.pending = 0;
+         pthread_cond_signal(&decode_worker.cv);
+@@ -2415,9 +2434,14 @@
+ {
+     if (!decode_worker.threshold || dc.n_refs < decode_worker.threshold ||
+         !dc.fetch_plan.layout.stride || s_guest_reader) return 0;
++    if (decode_worker.dynamic && (!g.vertex_batch || dc.fetch_plan.inline_data ||
++        dc.n_refs > (1u << 24) || (u64)dc.n_refs * dc.layout.stride < 131072u))
++        return 0;
+     for (u32 i = 0; i < dc.layout.count; ++i) {
+         const rsx_vertex_fetch_attr* a = &dc.fetch_plan.attr[dc.layout.attrs[i]];
+         if (a->desc.type && a->desc.size && !a->stable_base) return 0;
++        if (decode_worker.dynamic && a->desc.type && a->desc.size &&
++            (a->desc.frequency > 1 || a->desc.type > 7 || a->desc.size > 4)) return 0;
+     }
+     if (!decode_worker.live) {
+         if (pthread_create(&decode_worker.thread, NULL, dc_worker_main, NULL)) {
+@@ -2435,11 +2459,18 @@
+ #ifdef __linux__
+     if (dc_can_split()) {
+         pthread_mutex_lock(&decode_worker.lock);
++        if (decode_worker.dynamic)
++            __atomic_store_n(&decode_worker.next, 0, __ATOMIC_RELAXED);
+         decode_worker.pending = 1;
+         pthread_cond_signal(&decode_worker.cv);
+         pthread_mutex_unlock(&decode_worker.lock);
+-        int ok = dc_decode_range(0, dc.n_refs / 2);
++        int ok = decode_worker.dynamic ? dc_decode_chunks() : dc_decode_range(0, dc.n_refs / 2);
+         pthread_mutex_lock(&decode_worker.lock);
++        if (decode_worker.dynamic && decode_worker.pending && !decode_worker.running) {
++            /* No worker has borrowed dc. Cancel the unclaimed wakeup. */
++            decode_worker.pending = 0;
++            decode_worker.ok = 1;
++        }
+         while (decode_worker.pending) pthread_cond_wait(&decode_worker.cv, &decode_worker.lock);
+         ok &= decode_worker.ok;
+         pthread_mutex_unlock(&decode_worker.lock);
+@@ -3696,6 +3727,8 @@
+ #ifdef __linux__
+     const char* parallel = getenv("PS3_RSX_VERTEX_WORKER");
+     decode_worker.threshold = parallel ? (u32)strtoul(parallel, NULL, 10) : 0;
++    const char* chunks = getenv("PS3_K3_VERTEX_CHUNKS");
++    decode_worker.dynamic = chunks && !strcmp(chunks, "1");
+ #endif
+     g.vp_cb = (u8*)calloc(1, ENG_VP_CB_BYTES);
+     if (!g.vp_cb) return -1;
