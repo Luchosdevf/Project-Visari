@@ -23,6 +23,29 @@ checkpoint selection is injected. Close the game before changing level.
 | 6e | Same as 6d, plus a fast SPU launch check |
 | 6f | Same as 6e, plus direct SPU function lookup (experimental) |
 | 6g | Same as 6f, plus bounded PAUSE backoff on contested reservation locks |
+| 6h | Same as 6g, plus grouped arithmetic checks in Skinning and LightProbes |
+
+### Geometry kernels (base `839d13c`)
+
+`./scripts/native.sh 6h` enables `PS3_K3_GEOMETRY_BATCH=1` (6g: 0).
+In the AVX2 kernels, accumulate four independent magnitude maxima up
+to the first local-store write. Preserve RTZ and zero canonicalization.
+On exceptional results, restore the current iteration's live inputs and
+resume the checked kernel before any store. Keep the checked suffix,
+including any loads that may alias earlier stores. 5868 requires the
+existing Skinning conversion path.
+
+Private offline replay, eight captured states per Skinning loop, ABBA
+twice with geometry SIMD and conversions on, thread CPU µs/call.
+Grouped checks alone (200 calls/state) moved 5868 from 22.23 to 20.52.
+With single-source shuffles, vector shifts and unsigned conversion
+(800 calls/state), 53F8 16.51 → 14.30, 5868 22.03 → 18.99. Leave
+5D48 unchanged (4.45 → 4.46) and omit unmeasured 5F38. Synthetic
+zero-data 4638, 64–512 iterations, 5.86 → 5.57; no captured timing.
+`PS3_K3_GEOMETRY_BATCH=1 python3 tests/test_blurs.py k3_wws_skinning
+k3_wws_01100f00 mlaa` passed 2,560 geometry and 2,048 MLAA state
+comparisons plus 3M conversion checks. CTest 7/7 passed. Opt-in pending
+interactive testing; no whole-job, FIFO wait or frame-rate claim.
 
 ### Reservation contention (base `9d1cf5f`)
 

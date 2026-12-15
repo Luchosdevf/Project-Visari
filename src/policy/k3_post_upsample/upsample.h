@@ -62,15 +62,15 @@ static inline __m128i mlaa_sumb(__m128i a, __m128i b)
     return _mm_unpacklo_epi16(sums, _mm_srli_si128(sums, 8));
 }
 
+#endif
 /* Same source for both halves: PSHUFB already ignores selector bit 4.
- * The injected bytes for special selectors are invariant across the row. */
-static inline __m128i mlaa_shuffle(__m128i v, __m128i mask)
+ * The injected bytes for special selectors can be hoisted for fixed masks. */
+static inline __m128i up_shuffle_single(__m128i v, __m128i mask)
 {
     const __m128i zero = _mm_setzero_si128();
     const __m128i idx = _mm_xor_si128(mask, _mm_set1_epi8(3));
     return _mm_or_si128(_mm_shuffle_epi8(v, idx), up_shuffle(zero, zero, mask));
 }
-#endif
 #include K3_POST_KERNEL
 #define UP_DISPATCH(pc) up_##pc
 #else

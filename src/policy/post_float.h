@@ -17,6 +17,26 @@ static inline unsigned post_enter_rtz(void)
 enum post_op { POST_ADD, POST_SUB, POST_MUL, POST_MADD };
 
 #ifdef __AVX2__
+static inline int geometry_batch_enabled(void)
+{
+    static SPU_THREAD_LOCAL int enabled = -1;
+    if (enabled < 0) {
+        const char* opt = getenv("PS3_K3_GEOMETRY_BATCH");
+        enabled = opt && !strcmp(opt, "1");
+    }
+    return enabled;
+}
+
+/* Same RTZ instructions as post_f*, with one exceptional-range test
+ * before the first LS store. Integer maxima also catch NaNs and infinity.
+ * Canonicalize signed zero immediately: shuffles consume the raw bits. */
+static inline __m128i geometry_record(__m128i value, __m128i* peak)
+{
+    const __m128i mag = _mm_and_si128(value, _mm_set1_epi32(INT32_MAX));
+    *peak = _mm_max_epi32(*peak, mag);
+    return _mm_andnot_si128(_mm_cmpeq_epi32(mag, _mm_setzero_si128()), value);
+}
+
 static inline int skin_convert_enabled(void)
 {
     static SPU_THREAD_LOCAL int enabled = -1;

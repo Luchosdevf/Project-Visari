@@ -65,7 +65,48 @@ def fixed_shuffle(a, b, mask):
     return parts[0] if len(parts) == 1 else f"_mm_or_si128({', '.join(parts)})"
 
 
-def emit(source, pc, masks=None, convert=False):
+def geometry_prefix(ops, written):
+    """Speculate only through the read-only prefix; retry from live-ins."""
+    stop = next(i for i, op in enumerate(ops) if op.startswith("up_write("))
+    defined, live = set(), set()
+    for op in ops:
+        dst, _, rhs = op.partition(" = ")
+        live.update(set(re.findall(r"\br\d+\b", rhs or op)) - defined)
+        if rhs:
+            defined.add(dst)
+    saved = sorted(live & written)
+    for r in saved:
+        yield f"const __m128i saved_{r} = {r};"
+    for i in range(4):
+        yield f"__m128i peak{i} = _mm_setzero_si128();"
+    n = 0
+    for op in ops[:stop]:
+        match = re.fullmatch(r"(r\d+) = post_(fa|fs|fm|fma)\((.*)\);", op)
+        if not match:
+            yield op
+            continue
+        dst, kind, args = match.groups()
+        a, b, *c = args.split(", ")
+        if kind == "fma":
+            yield f"__m128i v{n} = {c[0]};"
+            yield f'__asm__ volatile("vfmadd231ps %2, %1, %0" : "+x"(v{n}) : "x"({a}), "x"({b}));'
+        else:
+            ins = {"fa": "vaddps", "fs": "vsubps", "fm": "vmulps"}[kind]
+            yield f"__m128i v{n};"
+            yield f'__asm__ volatile("{ins} %2, %1, %0" : "=x"(v{n}) : "x"({a}), "x"({b}));'
+        yield f"{dst} = geometry_record(v{n}, &peak{n % 4});"
+        n += 1
+    yield "const __m128i peak = _mm_max_epi32(_mm_max_epi32(peak0,peak1), _mm_max_epi32(peak2,peak3));"
+    yield "if (__builtin_expect(_mm_movemask_epi8(_mm_cmpgt_epi32(peak, _mm_set1_epi32(0x7f7ffffe))) != 0, 0)) {"
+    yield "    _mm_setcsr(csr);"
+    for r in saved:
+        yield f"    regs[{r[1:]}] = spu__x8_st(saved_{r});"
+    yield "    return 0;"
+    yield "}"
+    yield from ops[stop:]
+
+
+def emit(source, pc, masks=None, convert=False, batch=False):
     # Most loops occur both inline and as a standalone trampoline target.
     # Fail the build on control-flow changes rather than silently skipping work.
     row_test = {"4C68": "5424", "54C8": "5CE4"}.get(pc)
@@ -164,8 +205,16 @@ def emit(source, pc, masks=None, convert=False):
             expr = f"_mm_srli_epi32({a}, {-int(b)})"
         elif op == "shli" and b == "16":
             expr = f"_mm_slli_epi32({a}, 16)"
-        elif op == "shlqbyi" and pc in LOOPS["mlaa"] and b in ("4", "8", "12"):
+        elif op == "shlqbyi" and (batch or pc in LOOPS["mlaa"]) and b in ("4", "8", "12"):
             expr = f"_mm_srli_si128({a}, {b})"
+        elif batch and op == "rotqbii" and b == "3":
+            expr = (f"_mm_or_si128(_mm_slli_epi32({a}, 3), "
+                    f"_mm_srli_epi32(_mm_alignr_epi8({a}, {a}, 4), 29))")
+        elif batch and op == "rotm":
+            expr = (f"_mm_srlv_epi32({a}, _mm_and_si128(_mm_sub_epi32("
+                    f"_mm_setzero_si128(), {b}), _mm_set1_epi32(63)))")
+        elif batch and op == "cuflt" and b == "155":
+            expr = f"post_uint({a}, 0)"
         elif op == "ceqi" and b == "0":
             expr = f"_mm_cmpeq_epi32({a}, _mm_setzero_si128())"
         elif op == "ceqh":
@@ -205,8 +254,8 @@ def emit(source, pc, masks=None, convert=False):
             expr = f"spu__x8_ld({fn}({params}))"
         elif op == "or":
             expr = f"_mm_or_si128({a}, {b})"
-        elif op == "shufb" and pc in LOOPS["mlaa"] and a == b:
-            expr = f"mlaa_shuffle({a}, {rest[0]})"
+        elif op == "shufb" and (batch or pc in LOOPS["mlaa"]) and a == b:
+            expr = f"up_shuffle_single({a}, {rest[0]})"
         elif op == "shufb":
             expr = (fixed_shuffle(a, b, masks[rest[0]]) if masks else
                     f"up_shuffle({a}, {b}, {rest[0]})")
@@ -216,7 +265,10 @@ def emit(source, pc, masks=None, convert=False):
     if masks and written.intersection(masks):
         raise ValueError(f"Non-invariant selector at {pc}")
     prefix = "fixed" if masks else "converted" if convert else "up"
-    yield f"static void {prefix}_{pc}(u128* restrict regs, uint8_t* restrict ls) {{"
+    if batch:
+        prefix = "batch"
+    result = "int" if batch else "void"
+    yield f"static {result} {prefix}_{pc}(u128* restrict regs, uint8_t* restrict ls) {{"
     fp = any(f"post_{op}(" in line for line in ops for op in ("fa", "fs", "fm", "fma"))
     if convert and not fp:
         raise ValueError("Conversion requires the RTZ scope")
@@ -235,18 +287,25 @@ def emit(source, pc, masks=None, convert=False):
             continue
         yield f"    __m128i {r} = spu__x8_ld(regs[{r[1:]}]);"
     yield "    do {"
-    for op in ops:
+    for op in geometry_prefix(ops, written) if batch else ops:
         yield "        " + op
     yield f"    }} while (_mm_cvtsi128_si32(r{counter}) {condition} 0);"
     if fp:
         yield "    _mm_setcsr(csr);"
     for r in sorted(written):
         yield f"    regs[{r[1:]}] = spu__x8_st({r});"
+    if batch:
+        yield "    return 1;"
     yield "}"
 
 
 def generate(code, job):
     for pc in LOOPS[job]:
+        batch = (job == "k3_wws_skinning" and pc in ("53F8", "5868")) or job == "k3_wws_01100f00"
+        if batch:
+            yield "#ifdef __AVX2__"
+            yield from emit(code, pc, convert=pc == "5868", batch=True)
+            yield "#endif"
         if (job, pc) in {("k3_wws_skinning","5868"), ("motion_blur","5258"), ("motion_blur","5700"),
                           ("depth_of_field","5668"), ("depth_of_field","5830")}:
             yield "#ifdef __AVX2__"
@@ -257,7 +316,16 @@ def generate(code, job):
                 if line.startswith("static void up_"):
                     yield "#ifdef __AVX2__"
                     enabled = "skin_convert_enabled" if job == "k3_wws_skinning" else "post_convert_enabled"
+                    if batch:
+                        yield f"    if ({enabled}() && geometry_batch_enabled() && batch_{pc}(regs,ls)) return;"
                     yield f"    if ({enabled}()) {{ converted_{pc}(regs,ls); return; }}"
+                    yield "#endif"
+        elif batch:
+            for line in emit(code, pc):
+                yield line
+                if line.startswith("static void up_"):
+                    yield "#ifdef __AVX2__"
+                    yield f"    if (geometry_batch_enabled() && batch_{pc}(regs,ls)) return;"
                     yield "#endif"
         else:
             yield from emit(code, pc)
