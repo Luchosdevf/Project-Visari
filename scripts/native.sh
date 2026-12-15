@@ -5,8 +5,8 @@ stage=${1:-5}
 export PS3_K3_VERTEX_BACKOFF=0
 case "$stage" in
     [0-6]) ;;
-    6b) stage=6; export PS3_K3_VERTEX_BACKOFF=1 ;;
-    *) echo 'Usage: bash scripts/native.sh 0..6|6b [DISC_ROOT]' >&2; exit 2 ;;
+    6b|6b-postref|6b-fullhash|6b-snapshot) stage=6; export PS3_K3_VERTEX_BACKOFF=1 ;;
+    *) echo 'Usage: bash scripts/native.sh 0..6|6b|6b-postref|6b-fullhash|6b-snapshot [DISC_ROOT]' >&2; exit 2 ;;
 esac
 disc=${2:-"$root/.local/no-video"}
 export PS3_K3_GUARD_FIBERS=1 GCM_FIFO_CUSTOM=1 GCM_FIFO_PARK_RESYNC=0
@@ -19,7 +19,7 @@ export PS3_K3_DIRECT_COLOR=$((stage >= 2))
 export PS3_K3_RESIDENT_IMAGES=$((stage >= 3))
 unset PS3_K3_POST_VK PS3_K3_POST_EFFECT PS3_K3_BLUR_CHAIN PS3_K3_UPSAMPLE_TILE
 unset PS3_K3_SCENE_COMPUTE PS3_K3_SCENE_DIRECT PS3_K3_SCENE_MAPPED PS3_K3_UPSAMPLE_VK
-if (( stage >= 4 )); then
+if (( stage >= 4 )) && [[ ${1:-5} != 6b-postref ]]; then
     export PS3_K3_POST_VK=pipeline PS3_K3_BLUR_CHAIN=1
     export PS3_K3_SCENE_COMPUTE=1 PS3_K3_SCENE_DIRECT=1 PS3_K3_SCENE_MAPPED=1
     export PS3_K3_POST_MIN="${PS3_K3_POST_MIN:-128}"
@@ -33,5 +33,10 @@ unset PS3_RSX_VERTEX_WORKER PS3_K3_VERTEX_CHUNKS
 if (( stage >= 6 )); then
     export PS3_RSX_VERTEX_WORKER=2048 PS3_K3_VERTEX_CHUNKS=1
 fi
+# Isolate one change from 6b per manual launch, keeping AA and WWS fixed.
+case ${1:-5} in
+    6b-fullhash) export PS3RECOMP_ENG_TEXHASH_FULL=1 ;;
+    6b-snapshot) export PS3_K3_RESIDENT_IMAGES=0 ;;
+esac
 echo "Visari experimental stage ${1:-5} (WWS mask $PS3_K3_GFX_LIFTS)" >&2
 exec bash "$root/scripts/run.sh" "$disc"

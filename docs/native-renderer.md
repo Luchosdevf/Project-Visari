@@ -26,6 +26,20 @@ reported graphical issues. The log does not attribute the drops. Compare
 least 100 µs or 128 after a join of at least 1 ms. It always finishes
 the current draw first. `[vertex-backoff]` reports sampled decisions.
 
+Manual campaign report (`589bfe2`, 6b): intermittent black flashes on
+other characters' coats and apparent bloom through walls and floors.
+The log shows late helper starts and slow joins, not a causal link to
+either visual issue. Compare the same checkpoint, camera and movement;
+record each symptom independently. No automated runs for this report.
+
+| Argument to `scripts/native.sh` | Change relative to 6b |
+|---|---|
+| `5` | Serial vertex decode, including no helper backoff |
+| `6b-postref` | Remove the stage 4 compute profile, keeping FXAA |
+| `6b-snapshot` | Disable retained feedback and restore the original image pool |
+| `6b-fullhash` | Full guest texture hashes on each frame's first cache check; does not detect all within-frame writes |
+| `0` | Reference for issues that persist across profiles |
+
 Manual startup failure (`92eb4bc`, level 6): SIGABRT during `cellPadInit`
 in SDL2-compat `SDL_NumJoysticks`. The core had no vertex helper thread,
 no pending work and a zero chunk cursor. Serialize Linux controller access
