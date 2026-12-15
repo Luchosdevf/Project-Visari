@@ -15,6 +15,8 @@ BUILD = PORT / "build"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path, help="new capture directory")
+    parser.add_argument("--capture-stream", action="store_true",
+                        help="save one private RSX dispatcher frame for visari-replay")
     parser.add_argument("-n", type=int, choices=(12, 40, 60, 100, 150), default=40)
     parser.add_argument("--qa", type=Path, required=True, help="private fixture with disc/ and hdd0/")
     parser.add_argument("--prime", type=Path, default=BUILD/"spirv-cache")
@@ -45,6 +47,8 @@ def main():
                    K3_SAMPLE_CPU=str(int(args.cpu)), PS3_FTRACE_AFTER_COPY8=str(args.n+4),
                    K3_FIFO_TRACE_START="65", K3_FIFO_TRACE_SECONDS="135", K3_FIFO_TIMEOUT="220",
                    PS3_FTRACE_CAP=str(16000000 if args.cold or args.n>100 else 13500000))
+        if args.capture_stream:
+            env["PS3_K3_CAPTURE_STREAM"] = str(cap/"frame.vsr")
         if args.cold:
             spirv.mkdir()
             (cap/"mesa").mkdir()
@@ -96,6 +100,9 @@ def main():
             raise RuntimeError("No FXAA scene copy observed; cannot use this capture as FXAA")
         if args.botzone and presses != [0x0040] * 3 + [0x4000] * 3:
             raise RuntimeError(f"Botzone input incomplete: {presses}")
+        if args.capture_stream:
+            subprocess.run([BUILD/"visari-replay", cap/"frame.vsr", cap/"frame.vsr.tex"], check=True)
+            subprocess.run([BUILD/"visari-indices", cap/"frame.vsr.idx"], check=True)
         with (cap/"frame.ftrace").open() as trace:
             header = trace.readline().strip()
             if not header.endswith(" dropped=0") or float((cap/"events.tsv").read_text().split()[0]) < 65:

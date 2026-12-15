@@ -178,6 +178,8 @@ secrets*
 __pycache__/
 *.py[cod]
 *.tmp
+*.vsr
+*.vsr.*
 *.bak
 *.swp
 *~

@@ -1,0 +1,68 @@
+# Native renderer — Early Proof of Concept
+
+Linux x86-64, base `a71ee2b`. `scripts/run.sh --renderer hybrid` opts into
+two synchronous substitutions. The default is `legacy`. The custom FIFO
+walker is a separate setting; `--fifo legacy` bypasses its packet path.
+
+* Directly consume aligned transform packets in the known MAIN arena,
+  one big-endian word at a time. Retain the dispatch bank and command
+  mirror. Fall back on read diagnostics, crossing a mapping boundary or
+  an unsupported method. No report, semaphore or draw is deferred.
+* Compact single-base U16 indices while reading them. Keep restart cuts in
+  occurrence space and retain the first occurrence of each vertex. The
+  contiguous case without restarts avoids a branch per occurrence.
+  `PS3_K3_FUSED_INDEX=0` isolates transforms in hybrid mode.
+
+## Private diagnostics
+
+Use a fresh directory under `build/` and an isolated no-video QA root:
+
+```sh
+PS3_K3_RENDERER=hybrid python3 profiling/campaign.py build/captures/sample \
+  --capture-stream --launcher-aa --qa .local/qa --prime build/bot-nav/spirv \
+  --tmp-hdd1 --cpu -n 12
+frame=build/captures/sample/frame.vsr
+build/visari-replay "$frame" "$frame.tex"
+build/visari-indices "$frame.idx"
+```
+
+Add `--botzone -n 40` for the alternate route. The runner invokes both
+checks. Between the fourth and fifth eligible FIFO flips it saves local
+ABI data (including private game content) with exclusive creation and mode
+0600. Keep all three files together and private. Use the same SDK build.
+Do not use these runs for throughput measurements: they include file I/O
+and disable fused index collection during the recorded interval.
+
+* `.vsr`: initial and final dispatcher state with callbacks removed, plus
+  up to 1,048,576 normalized method writes. Compare against the SDK after
+  every substituted block and against the captured final state.
+* `.idx`: up to 64 MiB of eligible references after restart filtering.
+  Compare both unique prefixes and occurrence maps. Worker throughput is
+  for independent immutable inputs only; live draws remain ordered.
+* `.tex`: up to 128 MiB of input and output from tightly packed 2D/face
+  uploads. Recompute layouts and compare decoded bytes. Cache hits, volume
+  uploads and resident render targets are outside this check.
+
+These are component replays. Full Vulkan frame replay still needs shader,
+vertex and attachment data, resource versions, transfers and ordered guest
+publications. Dispatcher equality alone cannot establish pixel equivalence.
+
+## Campaign results
+
+720p headless, launcher FXAA, isolated HDDs, warm shader seed, CPU sampling.
+Each leg has 100 intervals. Numbers are flips, not interactive frame rates.
+
+| Experiment | flips/s | mean/p95/p99 ms | 1% low | max ms |
+|---|---:|---:|---:|---:|
+| `nrab` legacy | 10.065 | 99.36/119.33/125.37 | 7.07 | 147.64 |
+| `nrab` transforms | 10.127 | 98.75/115.51/121.59 | 8.08 | 125.06 |
+| `nrfast` + `nrrev` transforms | 10.055 | 99.45/118.53/124.78 | 7.77 | 133.01 |
+| `nrfast` + `nrrev` transforms and fused indices | 10.269 | 97.38/115.95/121.54 | 8.09 | 125.02 |
+
+`nrab` ABBA reduced FIFO CPU from 53.58 to 52.35 ms. The first fused loop
+(`nridx`, BAAB) was nearly neutral at 98.10 vs 98.04 ms. Specializing the
+contiguous run (`nrfast` ABBA, `nrrev` BAAB) reduced vertex preparation
+from 11.90 to 8.37 ms. FIFO CPU fell from 53.51 to 49.61 ms while link
+wait rose from 23.07 to 24.98 ms. GPU time remained around 19.5 ms.
+These measurements overlap. The largest remaining CPU-side group in
+`nrrev-14` was textures/feedback (25.15 ms including 5.70 ms of waits).

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s [--aa mlaa|fxaa] [--fifo custom|legacy] [--controller-db FILE] DISC_ROOT\n' "${0##*/}"
+    printf 'Usage: %s [--aa mlaa|fxaa] [--fifo custom|legacy] [--renderer legacy|hybrid] [--controller-db FILE] DISC_ROOT\n' "${0##*/}"
     printf '       %s --precompile-shaders\n' "${0##*/}"
     printf 'Defaults: Vulkan FXAA, custom RSX consumer, SDL2 mappings. Use --aa mlaa for original AA.\n'
 }
@@ -30,6 +30,13 @@ while (( $# )); do
             fi
             export SDL_GAMECONTROLLERCONFIG_FILE
             SDL_GAMECONTROLLERCONFIG_FILE=$(realpath -e -- "$2")
+            shift 2
+            ;;
+        --renderer)
+            case ${2-} in
+                legacy|hybrid) export PS3_K3_RENDERER=$2 ;;
+                *) usage >&2; exit 2 ;;
+            esac
             shift 2
             ;;
         --fifo)

@@ -1,0 +1,247 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -12,6 +12,9 @@
+ #include "rsx_draw_engine.h"
+ #include "rsx_profile.h"
+ #include "rsx_transform_store.h"
++#ifdef K3_RENDER_STREAM
++#include "command_stream.h"
++#endif
+ #ifdef PS3RECOMP_RSX_VULKAN
+ #include "rsx_vulkan_backend.h"
+ #else
+@@ -1906,6 +1909,37 @@
+     if (profile && (program || constants)) *direct_words += count;
+ #ifdef __linux__
+     if (program || constants) {
++#ifdef K3_RENDER_STREAM
++        static int hybrid = -1;
++        if (hybrid < 0) {
++            const char* mode = getenv("PS3_K3_RENDERER");
++            hybrid = mode && !strcmp(mode, "hybrid") && !getenv("RSX_CONST_LOG");
++        }
++        extern int vm_inline_ok __attribute__((weak));
++        /* Only the known, ordinary MAIN command arena. Preserve sequential
++         * word fetches: linked lists can extend beyond the published PUT. */
++        const int kind = k3_transform_kind(method, count, step);
++        if (k3_recording && kind) k3_packet(count, step);
++        if (kind && hybrid && &vm_inline_ok && vm_inline_ok && vm_base &&
++            !(ea & 3) && ea >= 0x11600000u && (u64)ea + bytes <= 0x13100000u &&
++            (!ppu_vm_size || (u64)ea + bytes <= ppu_vm_size) &&
++            rsx_draw_engine_transform_bank) {
++            rsx_dispatch* dst = rsx_draw_engine_transform_bank();
++            if (dst) {
++                for (u32 i = 0; i < count; i++, method += step) {
++                    const u32* src = (const u32*)(vm_base + ea + 4 + i*4);
++                    const u32 value = __builtin_bswap32(__atomic_load_n(src, __ATOMIC_RELAXED));
++                    if (k3_recording) k3_record(method, value);
++                    k3_transform_word(dst, method, value, kind);
++                    if (kind == 1) rsx_store_program_word(state, value);
++                    else if (method == 0x1efc) state->transform_constant_load = value;
++                    else rsx_store_constant_word(state, state->transform_constant_load +
++                        ((method - 0x1f00) >> 4), (method >> 2) & 3, value);
++                }
++                return 1;
++            }
++        }
++#endif
+         static int stream = -1;
+         if (stream < 0) {
+             const char* option = getenv("GCM_FIFO_TRANSFORM_STREAM");
+@@ -1914,6 +1948,9 @@
+             if (stream) fprintf(stderr, "[cellGcmSys] direct transform stream enabled\n");
+         }
+         rsx_dispatch* bank = stream ? rsx_draw_engine_transform_bank() : NULL;
++#ifdef K3_RENDER_STREAM
++        if (k3_recording) bank = NULL;
++#endif
+         if (bank) {
+             gcm_transform_stream(state,bank,ea,method,count,step,program);
+             return 1;
+@@ -2262,6 +2299,10 @@
+                           flips, 10); }
+             if (PS3_FT_ON()) { const uint64_t t = ps3_ft_now();
+                                ps3_ft_span(PS3_FT_FLIP_FIFO, 0, w & 7u, 0, t, t);
++#ifdef K3_RENDER_STREAM
++                               if (s_trace_flips_left && t >= g_ps3_ft.start && rsx_draw_engine_transform_bank)
++                                   k3_frame_boundary(rsx_draw_engine_transform_bank());
++#endif
+                                if (s_trace_flips_left && t >= g_ps3_ft.start &&
+                                    !--s_trace_flips_left) ps3_ft_dump(); }
+             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -12,6 +12,10 @@
+  */
+ #include "rsx_draw_engine.h"
+ #include "rsx_profile.h"
++#ifdef K3_RENDER_STREAM
++#include "command_stream.h"
++#include "index_stream.h"
++#endif
+ #include "ps3emu/ps3_ftrace.h"
+ 
+ #include "rsx_fp_decompiler.h"
+@@ -1233,6 +1237,14 @@
+     const rsx_tex_level* level = input->level;
+     const uint64_t start = rsx_profile_start();
+     rsx_texture_decode(dst, row_bytes, input->src, level->w, level->h, &level->tl, input->rgba);
++#ifdef K3_RENDER_STREAM
++    if (k3_recording && row_bytes == level->tl.dst_row_bytes) {
++        const rsx_tex_layout* tl = &level->tl;
++        k3_record_texture((k3_texture){tl->base_format | (tl->swizzled ? 0 : 0x20),
++            level->w, level->h, tl->row_bytes, input->rgba, tl->face_bytes,
++            row_bytes * tl->rows, 0}, input->src, dst);
++    }
++#endif
+     rsx_profile_end(RSX_PROFILE_TEXTURE_DECODE, level->tl.fmt, start);
+ }
+ 
+@@ -2409,7 +2421,15 @@
+         for (u32 i = 0; i < dc.arr[b].count && dc.fetch_ok; i++)
+             if (!dc_push_ref(dc.arr[b].first + i, 0)) dc.fetch_ok = 0;
+ 
+-    int u16_stream = 0;
++    static int no_remap = -1, dense = -1;
++    if (no_remap < 0) no_remap = getenv("RSX_ENGINE_NO_REMAP") ? 1 : 0;
++    if (no_remap) allow_remap = 0;
++    if (dense < 0) {
++        const char* opt = getenv("PS3_RSX_DENSE16");
++        dense = opt && !strcmp(opt, "1");
++    }
++    int u16_stream = 0, fused = 0;
++    u32 compacted = 0;
+     if (dc.n_idx && dc.fetch_ok) {
+         const u32 base_index = rsx_dsp_vertex_data_base_index(&g.rsx);
+         rsx_dsp_index_array ia;
+@@ -2421,6 +2441,20 @@
+         /* The index array's location field is a DMA selector, not the
+          * rsx_dsp location enum: 0 selects local memory. */
+         const u32 ia_loc = ia.location ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL;
++#ifdef K3_RENDER_STREAM
++        static int fuse = -1;
++        if (fuse < 0) {
++            const char* opt = getenv("PS3_K3_FUSED_INDEX");
++            const char* mode = getenv("PS3_K3_RENDERER");
++            fuse = opt ? !strcmp(opt, "1") : mode && !strcmp(mode, "hybrid");
++        }
++        if (fuse && !k3_recording && dense && u16_stream && allow_remap && !dc.n_refs) {
++            u64 count = 0;
++            for (u32 b = 0; b < dc.n_idx; ++b) count += dc.idx[b].count;
++            if (count > 1 && count <= (1u << 22))
++                fused = k3_reserve_indices(&dc.ref_remap, &dc.refs, &dc.cap_refs, (u32)count);
++        }
++#endif
+ 
+         for (u32 b = 0; b < dc.n_idx && dc.fetch_ok; b++) {
+             const u32 first = dc.idx[b].first, count = dc.idx[b].count;
+@@ -2430,6 +2464,19 @@
+             if (count && start <= 0xFFFFFFFFull && bytes <= 0xFFFFFFFFull &&
+                 start + bytes <= 0x100000000ull)
+                 run = eng_guest_ptr(NULL, ia_loc, (u32)start, (u32)bytes);
++#ifdef K3_RENDER_STREAM
++            if (fused && run && !restart_en) {
++                u32 size = compacted;
++                const u32 first_ref = dc.n_refs;
++                for (u32 i = 0; i < count; ++i) {
++                    const u16 id = ((u16)run[i*2] << 8) | run[i*2+1];
++                    k3_push_index(&dc.ref_remap, dc.refs, &size, first_ref+i, id, base_index);
++                }
++                compacted = size;
++                dc.n_refs += count;
++                continue;
++            }
++#endif
+             for (u32 i = 0; i < count && dc.fetch_ok; i++) {
+                 const u8* p = run ? run + (size_t)i * esz
+                     : eng_guest_ptr(NULL, ia_loc, ia.offset + (first + i) * esz, esz);
+@@ -2443,6 +2490,12 @@
+                         dc.fetch_ok = 0;
+                     continue;
+                 }
++#ifdef K3_RENDER_STREAM
++                if (fused) {
++                    k3_push_index(&dc.ref_remap, dc.refs, &compacted, dc.n_refs++, (u16)index, base_index);
++                    continue;
++                }
++#endif
+                 if (!dc_push_ref(index, base_index)) dc.fetch_ok = 0;
+             }
+         }
+@@ -2453,16 +2506,14 @@
+     /* Only a topology this engine rebuilds through an index buffer may share
+      * repeated references. A line strip or a point list is drawn in the order
+      * it arrived, so collapsing duplicates would reorder it. */
+-    { static int no_remap = -1;
+-      if (no_remap < 0) no_remap = getenv("RSX_ENGINE_NO_REMAP") ? 1 : 0;
+-      if (no_remap) allow_remap = 0; }
+-    if (allow_remap && dc.n_refs > 1) {
++    if (fused) {
++        dc.refs_remapped = compacted < dc.n_refs;
++        dc.n_refs = compacted;
++    } else if (allow_remap && dc.n_refs > 1) {
+         u32 unique = dc.n_refs;
+-        static int dense = -1;
+-        if (dense < 0) {
+-            const char* opt = getenv("PS3_RSX_DENSE16");
+-            dense = opt && !strcmp(opt, "1");
+-        }
++#ifdef K3_RENDER_STREAM
++        if (k3_recording && dense && u16_stream) k3_record_indices(dc.refs, dc.n_refs);
++#endif
+         const uint64_t start = rsx_profile_start();
+         const int direct = dense && u16_stream &&
+             rsx_vertex_remap_u16(&dc.ref_remap, dc.refs, dc.n_refs, &unique);
+@@ -3682,6 +3733,9 @@
+                 eng_surface_to_guest(i);
+         }
+     }
++#ifdef K3_RENDER_STREAM
++    if (k3_recording) k3_record(m, arg);
++#endif
+     rsx_dispatch_method(&g.rsx, m, arg);
+ }
+ 
+--- a/libs/video/tests/test_gcm_flip_stream.c
++++ b/libs/video/tests/test_gcm_flip_stream.c
+@@ -30,6 +30,9 @@
+ #include <stdlib.h>
+ uint8_t* vm_base;
+ uint32_t ppu_vm_size;
++#ifdef K3_RENDER_STREAM
++int vm_inline_ok = 1;
++#endif
+ int g_resv_store_active;
+ uint32_t g_ww_lo, g_ww_hi;
+ void ppu_resv_break_store(uint64_t ea) { (void)ea; }
+@@ -117,11 +120,19 @@
+ int main(void)
+ {
+ #if defined(__linux__) && defined(TEST_TRANSFORM_STREAM)
++#ifdef K3_RENDER_STREAM
++    setenv("PS3_K3_RENDERER", "hybrid", 1);
++    unsetenv("GCM_FIFO_TRANSFORM_STREAM");
++#else
+     setenv("GCM_FIFO_TRANSFORM_STREAM","1",1);
++#endif
+     unsetenv("RSX_CONST_LOG");
+ #endif
+     setvbuf(stdout, NULL, _IONBF, 0);
+-    const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
++    uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
++#ifdef K3_RENDER_STREAM
++    if (vm_size < 0x11610000) vm_size = 0x11610000;
++#endif
+     vm_base = (uint8_t*)calloc(1, vm_size);
+     if (!vm_base) { puts("FAIL: guest VM alloc"); return 1; }
+     ppu_vm_size = vm_size;
+@@ -292,6 +303,9 @@
+     int same = 1;
+     srand(381);
+     for (unsigned trial=0; trial<4096 && same; trial++) {
++#ifdef K3_RENDER_STREAM
++        const u32 ea = 0x11601000;
++#endif
+         const int program = trial & 1;
+         const u32 step = trial & 2 ? 4 : 0;
+         const u32 first = program ? NV4097_SET_TRANSFORM_PROGRAM : NV4097_SET_TRANSFORM_CONSTANT_LOAD;

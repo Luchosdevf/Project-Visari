@@ -35,6 +35,24 @@ set(PS3RECOMP_RSX_VULKAN ON CACHE BOOL "Use the Vulkan backend")
 set(PS3RECOMP_BUILD_TESTS OFF CACHE BOOL "Build upstream SDK tests")
 add_subdirectory("${PS3RECOMP_DIR}" ps3recomp_sdk EXCLUDE_FROM_ALL)
 include(cmake/Runtime.cmake)
+target_sources(ps3recomp_runtime PRIVATE src/renderer/command_stream.c)
+set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c"
+                    "${PS3RECOMP_DIR}/libs/video/rsx_draw_engine.c" src/renderer/command_stream.c
+             TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY INCLUDE_DIRECTORIES
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer" "${PS3RECOMP_DIR}/libs/video")
+set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c"
+                    "${PS3RECOMP_DIR}/libs/video/rsx_draw_engine.c"
+             TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_DEFINITIONS K3_RENDER_STREAM)
+set_property(SOURCE src/renderer/command_stream.c TARGET_DIRECTORY ps3recomp_runtime
+             APPEND PROPERTY COMPILE_OPTIONS -O2)
+add_executable(visari-replay src/renderer/replay.c)
+target_include_directories(visari-replay PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/libs/video")
+target_compile_options(visari-replay PRIVATE -O2)
+target_link_libraries(visari-replay PRIVATE ps3recomp_runtime)
+add_executable(visari-indices src/renderer/indices.cpp)
+target_include_directories(visari-indices PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/libs/video")
+target_compile_options(visari-indices PRIVATE -O2)
+target_link_libraries(visari-indices PRIVATE ps3recomp_runtime)
 
 file(GLOB RECOMP_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/ppu_recomp_*.cpp")
 file(GLOB SPU_LIFTED CONFIGURE_DEPENDS "${SPU_DIR}/*/spu_recomp.c")
@@ -77,6 +95,24 @@ if(K3_OPT_PPU_VMX)
 endif()
 
 enable_testing()
+add_test(NAME index_stream COMMAND visari-indices --self-test)
+set(VIDEO_DIR "${PS3RECOMP_DIR}/libs/video")
+add_executable(test_hybrid_gcm "${VIDEO_DIR}/tests/test_gcm_flip_stream.c"
+    "${VIDEO_DIR}/rsx_dispatch.c" src/renderer/command_stream.c)
+add_executable(test_hybrid_draw tests/test_hybrid_draw.c
+    "${VIDEO_DIR}/rsx_draw_engine.c" "${VIDEO_DIR}/rsx_dispatch.c"
+    "${VIDEO_DIR}/rsx_vertex_compact.c" "${VIDEO_DIR}/rsx_texture_layout.c"
+    "${VIDEO_DIR}/rsx_vp_decompiler.c" "${VIDEO_DIR}/rsx_fp_decompiler.c"
+    src/renderer/command_stream.c)
+foreach(test IN ITEMS test_hybrid_gcm test_hybrid_draw)
+    target_include_directories(${test} PRIVATE "${PS3RECOMP_DIR}/include" "${VIDEO_DIR}" src/renderer)
+    target_compile_definitions(${test} PRIVATE K3_RENDER_STREAM TEST_TRANSFORM_STREAM)
+    target_compile_options(${test} PRIVATE -O2 -UNDEBUG -ffunction-sections -fdata-sections)
+    target_link_options(${test} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${test} PRIVATE pthread m)
+    add_test(NAME ${test} COMMAND ${test})
+    set_tests_properties(${test} PROPERTIES ENVIRONMENT "PS3_K3_RENDERER=hybrid;PS3_RSX_DENSE16=1")
+endforeach()
 add_executable(test_readback tests/test_readback.c)
 target_include_directories(test_readback PRIVATE "${PS3RECOMP_DIR}/include"
     "${PS3RECOMP_DIR}/libs/video" "${PS3RECOMP_DIR}/runtime/spu")
