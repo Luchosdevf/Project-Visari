@@ -24,6 +24,44 @@ puntos de control. Cerrá el juego antes de cambiar de nivel.
 | 6g | Espera limitada con PAUSE al disputar bloqueos de reservas. |
 | 6h | Comprobaciones aritméticas agrupadas en Skinning y LightProbes. |
 | 6i | Espera externa del FIFO de 2 ms después del primer flip. |
+| 6k | Sobre 6i: rotaciones SIMD de LightProbes y comprobaciones agrupadas de Skinning con menos correcciones de cero. |
+
+### Geometría 6k (base `83ecb76`)
+
+`./scripts/native.sh 6k` activa `PS3_K3_GEOMETRY_FAST=1`. Comparar con
+`./scripts/native.sh 6i`. Ambos usan el mismo intervalo de consulta del FIFO.
+6k extiende las comprobaciones agrupadas a 5D48 y 5F38, compara directamente
+con cero negativo y omite la corrección solo en temporales que se sobrescriben
+antes de la primera escritura y cuyos usos son exclusivamente aritméticos.
+LightProbes 4638 rota bytes con selectores SIMD en orden SPU.
+
+Se descartó la consulta vectorial de la tabla de raíz recíproca: 5868 pasó
+de 19.45 a 20.44 µs. En la variante final, las medianas de cuatro mediciones
+por modo con ocho estados reales de Skinning fueron 19.91 → 19.05 µs para
+5868. Coincidieron registros y memoria local. CTest 7/7, incluidas 7,680
+comparaciones de geometría en tres modos con casos de cero con signo.
+
+Campaña sin ventana, FXAA, 720p, HDD0 aislado, HDD1 temporal, misma caché
+`build/bot-nav/spirv`, `--cpu -n 150`. Orden `visari-geom-6i1/6k2/6k3/6i4`.
+Tiempos en ms por intervalo, 300 intervalos por perfil.
+
+| Perfil | Flips/s | Media/p95/p99/máx. | Mínimo del 1 % | CPU 5868 | FIFO total/CPU/enlace | CPU/cola de hilos | GPU/ocupación | Envío/espera GPU/NV0039 | Dibujos por intervalo/presentaciones totales |
+| --- | ---: | --- | ---: | ---: | --- | --- | --- | --- | --- |
+| 6i | 11.240 | 88.97/107.75/113.60/120.15 | 8.45 | 7.36 | 63.27/45.71/23.14 | 540.09/42.49 | 18.15/26.9% | 3.14/16.75/1.31 | 1308/554 |
+| 6k | 11.359 | 88.04/107.05/111.74/117.75 | 8.70 | 6.34 | 62.81/45.42/22.88 | 533.76/40.92 | 18.12/27.0% | 3.13/16.57/1.30 | 1308/526 |
+
+Media por par: 89.04 → 87.88 y 88.90 → 88.20. Los percentiles agrupados
+mejoraron, aunque el p95 del primer par subió de 106.56 a 107.93 y el mínimo
+del 1 % del segundo bajó de 8.81 a 8.67. Cinco entradas por captura, sin
+pérdidas de traza ni CPU, muestras de fallos mayores ni enlaces ≥90 ms.
+Cargas 14.75–14.95 MiB, color/profundidad 69.38/25.47 MiB. No se aislaron
+las barreras. El máximo de 6k3 incluyó una espera de LightProbes de 23.65 ms.
+
+En ventana, 1,072 intervalos en 60.00 s: 17.87 FPS de presentación, media
+55.97, p95 110.80, p99 121.26, máximo 143.43 ms y mínimo del 1 % 7.93 FPS.
+El jugador informó la misma fluidez y ningún problema visual. La escena
+no se emparejó con la prueba histórica de 6i. Se mantiene 6k opcional;
+falta demostrar una mejora interactiva y comparar píxeles de escenas completas.
 
 ### Inicio de campaña y frecuencia de consulta del FIFO (base `1c301b0`)
 

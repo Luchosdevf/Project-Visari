@@ -17,6 +17,34 @@ static inline unsigned post_enter_rtz(void)
 enum post_op { POST_ADD, POST_SUB, POST_MUL, POST_MADD };
 
 #ifdef __AVX2__
+static inline int geometry_fast_enabled(void)
+{
+    static SPU_THREAD_LOCAL int enabled = -1;
+    if (enabled < 0) {
+        const char* opt = getenv("PS3_K3_GEOMETRY_FAST");
+        enabled = opt && !strcmp(opt, "1");
+    }
+    return enabled;
+}
+
+/* PSHUFB wraps selectors modulo 16; ignore all but the low nibble
+ * before adding the byte offset in SPU (word-swapped) order. */
+static inline __m128i geometry_rotate(__m128i x, __m128i count)
+{
+    const __m128i order = _mm_setr_epi8(3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12);
+    const __m128i offset = _mm_shuffle_epi8(_mm_and_si128(count, _mm_set1_epi32(15)),
+                                             _mm_setzero_si128());
+    return _mm_shuffle_epi8(x, _mm_xor_si128(_mm_add_epi8(order, offset), _mm_set1_epi8(3)));
+}
+
+static inline __m128i geometry_record_fast(__m128i value, __m128i* peak, int observable)
+{
+    /* Only -0 needs changing. Compare in parallel with the magnitude. */
+    const __m128i negative_zero = _mm_cmpeq_epi32(value, _mm_set1_epi32(INT32_MIN));
+    *peak = _mm_max_epi32(*peak, _mm_and_si128(value, _mm_set1_epi32(INT32_MAX)));
+    return observable ? _mm_andnot_si128(negative_zero, value) : value;
+}
+
 static inline int geometry_batch_enabled(void)
 {
     static SPU_THREAD_LOCAL int enabled = -1;

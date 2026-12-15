@@ -130,6 +130,15 @@ static void check(void (*original)(spu_context*), void (*simd)(u128*,uint8_t*),
         for (int i = 0; i < 128; ++i)
             for (int j = 0; j < 4; ++j) a.gpr[i]._u32[j] = rnd();
         if (!(n % 16)) for (unsigned i = 0; i < SPU_LS_SIZE; ++i) a.ls[i] = rnd();
+#ifdef TEST_GEOMETRY_FAST
+        // Exercise signed zero and cancellation without triggering overflow fallback.
+        if (n % 16 == 15) {
+            const uint32_t bits[] = {0, 0x80000000u, 0x3f800000u, 0xbf800000u};
+            for (int i = 0; i < 128; ++i)
+                for (int j = 0; j < 4; ++j) a.gpr[i]._u32[j] = bits[rnd() & 3];
+            memset(a.ls, 0, SPU_LS_SIZE);
+        }
+#endif
         if (n & 1) a.gpr[3]._u32[0] = a.gpr[4]._u32[0] = SPU_LS_SIZE - 16;
         a.gpr[counter]._u32[0] = step * (1 + rnd() % 32);
 #ifdef K3_POST_81E80
@@ -210,6 +219,9 @@ for name, (counter, loops) in cases.items():
     if name == "depth_of_field":
         source = source.replace("dof_fi(", "spu_fi(")
     code = ("#define K3_MLAA_KERNEL\n" if name == "mlaa" else "") + prelude
+    geometry = name in ("k3_wws_skinning", "k3_wws_01100f00")
+    if geometry:
+        code = "#define TEST_GEOMETRY_FAST\n" + code
     if name == "transpose":
         code = "#define K3_TRANSPOSE_KERNEL\n" + code
     if name == "k3_wws_01184580":
@@ -249,5 +261,10 @@ for name, (counter, loops) in cases.items():
                         "-ffp-contract=off", f'-DK3_POST_KERNEL="{inc}"', "-I", folder,
                         "-I", sdk / "runtime/spu", "-I", sdk / "include", "-", "-o", exe, "-lm"],
                        input=code, text=True, check=True)
-        subprocess.run([exe], check=True, timeout=60)
-    print(name, len(loops) * 512, "GPR + LS comparisons passed")
+        modes = ("00", "10", "11") if geometry else (None,)
+        for mode in modes:
+            env = os.environ.copy()
+            if geometry:
+                env.update(PS3_K3_GEOMETRY_BATCH=mode[0], PS3_K3_GEOMETRY_FAST=mode[1])
+            subprocess.run([exe], check=True, timeout=60, env=env)
+    print(name, len(loops) * 512 * len(modes), "GPR + LS comparisons passed")

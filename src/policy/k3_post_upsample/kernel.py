@@ -65,7 +65,23 @@ def fixed_shuffle(a, b, mask):
     return parts[0] if len(parts) == 1 else f"_mm_or_si128({', '.join(parts)})"
 
 
-def geometry_prefix(ops, written):
+def arithmetic_temporaries(ops):
+    """A signed zero can only affect the sign of another zero in +, -, *, FMA.
+    Require an overwrite before the prefix ends; raw bits must never escape."""
+    overwritten = set()
+    for i in reversed(range(len(ops))):
+        dst, _, rhs = ops[i].partition(" = ")
+        if not rhs:
+            overwritten.clear()
+            continue
+        if dst in overwritten:
+            yield i
+        overwritten.add(dst)
+        if not re.fullmatch(r"post_(fa|fs|fm|fma)\(.*\);", rhs):
+            overwritten.difference_update(re.findall(r"\br\d+\b", rhs))
+
+
+def geometry_prefix(ops, written, fast):
     """Speculate only through the read-only prefix; retry from live-ins."""
     stop = next(i for i, op in enumerate(ops) if op.startswith("up_write("))
     defined, live = set(), set()
@@ -80,7 +96,8 @@ def geometry_prefix(ops, written):
     for i in range(4):
         yield f"__m128i peak{i} = _mm_setzero_si128();"
     n = 0
-    for op in ops[:stop]:
+    temps = set(arithmetic_temporaries(ops[:stop])) if fast else set()
+    for i, op in enumerate(ops[:stop]):
         match = re.fullmatch(r"(r\d+) = post_(fa|fs|fm|fma)\((.*)\);", op)
         if not match:
             yield op
@@ -94,7 +111,10 @@ def geometry_prefix(ops, written):
             ins = {"fa": "vaddps", "fs": "vsubps", "fm": "vmulps"}[kind]
             yield f"__m128i v{n};"
             yield f'__asm__ volatile("{ins} %2, %1, %0" : "=x"(v{n}) : "x"({a}), "x"({b}));'
-        yield f"{dst} = geometry_record(v{n}, &peak{n % 4});"
+        if fast:
+            yield f"{dst} = geometry_record_fast(v{n}, &peak{n % 4}, {int(i not in temps)});"
+        else:
+            yield f"{dst} = geometry_record(v{n}, &peak{n % 4});"
         n += 1
     yield "const __m128i peak = _mm_max_epi32(_mm_max_epi32(peak0,peak1), _mm_max_epi32(peak2,peak3));"
     yield "if (__builtin_expect(_mm_movemask_epi8(_mm_cmpgt_epi32(peak, _mm_set1_epi32(0x7f7ffffe))) != 0, 0)) {"
@@ -106,7 +126,7 @@ def geometry_prefix(ops, written):
     yield from ops[stop:]
 
 
-def emit(source, pc, masks=None, convert=False, batch=False):
+def emit(source, pc, masks=None, convert=False, batch=False, fast=False):
     # Most loops occur both inline and as a standalone trampoline target.
     # Fail the build on control-flow changes rather than silently skipping work.
     row_test = {"4C68": "5424", "54C8": "5CE4"}.get(pc)
@@ -207,6 +227,8 @@ def emit(source, pc, masks=None, convert=False, batch=False):
             expr = f"_mm_slli_epi32({a}, 16)"
         elif op == "shlqbyi" and (batch or pc in LOOPS["mlaa"]) and b in ("4", "8", "12"):
             expr = f"_mm_srli_si128({a}, {b})"
+        elif fast and op == "rotqby":
+            expr = f"geometry_rotate({a}, {b})"
         elif batch and op == "rotqbii" and b == "3":
             expr = (f"_mm_or_si128(_mm_slli_epi32({a}, 3), "
                     f"_mm_srli_epi32(_mm_alignr_epi8({a}, {a}, 4), 29))")
@@ -266,7 +288,7 @@ def emit(source, pc, masks=None, convert=False, batch=False):
         raise ValueError(f"Non-invariant selector at {pc}")
     prefix = "fixed" if masks else "converted" if convert else "up"
     if batch:
-        prefix = "batch"
+        prefix = "fast" if fast else "batch"
     result = "int" if batch else "void"
     yield f"static {result} {prefix}_{pc}(u128* restrict regs, uint8_t* restrict ls) {{"
     fp = any(f"post_{op}(" in line for line in ops for op in ("fa", "fs", "fm", "fma"))
@@ -287,7 +309,7 @@ def emit(source, pc, masks=None, convert=False, batch=False):
             continue
         yield f"    __m128i {r} = spu__x8_ld(regs[{r[1:]}]);"
     yield "    do {"
-    for op in geometry_prefix(ops, written) if batch else ops:
+    for op in geometry_prefix(ops, written, fast) if batch else ops:
         yield "        " + op
     yield f"    }} while (_mm_cvtsi128_si32(r{counter}) {condition} 0);"
     if fp:
@@ -302,6 +324,11 @@ def emit(source, pc, masks=None, convert=False, batch=False):
 def generate(code, job):
     for pc in LOOPS[job]:
         batch = (job == "k3_wws_skinning" and pc in ("53F8", "5868")) or job == "k3_wws_01100f00"
+        fast = job in ("k3_wws_skinning", "k3_wws_01100f00")
+        if fast:
+            yield "#ifdef __AVX2__"
+            yield from emit(code, pc, convert=pc == "5868", batch=True, fast=True)
+            yield "#endif"
         if batch:
             yield "#ifdef __AVX2__"
             yield from emit(code, pc, convert=pc == "5868", batch=True)
@@ -316,16 +343,20 @@ def generate(code, job):
                 if line.startswith("static void up_"):
                     yield "#ifdef __AVX2__"
                     enabled = "skin_convert_enabled" if job == "k3_wws_skinning" else "post_convert_enabled"
+                    if fast:
+                        yield f"    if ({enabled}() && geometry_fast_enabled() && fast_{pc}(regs,ls)) return;"
                     if batch:
                         yield f"    if ({enabled}() && geometry_batch_enabled() && batch_{pc}(regs,ls)) return;"
                     yield f"    if ({enabled}()) {{ converted_{pc}(regs,ls); return; }}"
                     yield "#endif"
-        elif batch:
+        elif fast:
             for line in emit(code, pc):
                 yield line
                 if line.startswith("static void up_"):
                     yield "#ifdef __AVX2__"
-                    yield f"    if (geometry_batch_enabled() && batch_{pc}(regs,ls)) return;"
+                    yield f"    if (geometry_fast_enabled() && fast_{pc}(regs,ls)) return;"
+                    if batch:
+                        yield f"    if (geometry_batch_enabled() && batch_{pc}(regs,ls)) return;"
                     yield "#endif"
         else:
             yield from emit(code, pc)
