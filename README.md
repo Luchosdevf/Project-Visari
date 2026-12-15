@@ -13,8 +13,10 @@ interprets remaining SPU work and translates RSX commands to Vulkan.
 
 The port has reached the main menu, the opening campaign and offline **Botzone**
 on Corinth Highway (Warzone, eight Recruit bots). These are tested paths, not
-full game coverage. Interactive samples averaged **11.54 presentation FPS
-in campaign** and **10.49 in Botzone** over roughly one minute each.
+full game coverage. The experimental **6i** profile averaged **20.08
+presentation FPS** in a one-minute windowed campaign sample at 1280×720
+on a Ryzen 5 5600G with integrated graphics. The HUD can count repeated
+frames. See [performance and limitations](#performance-and-limitations).
 Expect long pauses, rendering errors and possible crashes.
 This is a research build, not a stable or playable release.
 
@@ -118,6 +120,19 @@ blur, AA, scene upsampling or the rest of the post-processing chain.
 
 The shader cache lives in `build/spirv-cache/`. Keep saves separate from QA.
 
+### Experimental renderer profiles
+
+After creating the no-video view, run `./scripts/native.sh 6i` to try the
+[cumulative renderer and SPU optimizations](docs/native-renderer.md).
+Use `./scripts/native.sh 6h` for the previous FIFO cadence or
+`./scripts/native.sh 0` for the reference path. Without an argument the
+script selects level 5. The standard `run.sh` launcher does not select 6i.
+
+The benchmark build used the Ryzen 5 5600G defaults plus
+`-DK3_POST_COMPUTE=ON` at CMake configuration time. That experimental
+option requires Vulkan and Zen 3 post-processing support. See the
+[build notes](docs/build.md) before enabling CPU-specific options.
+
 ## Test environment
 
 This is the development machine, **not a minimum specification**.
@@ -134,28 +149,55 @@ This is the development machine, **not a minimum specification**.
 ## Performance and limitations
 
 The [interactive samples](docs/performance.md#interactive-campaign-and-botzone)
-use the Vulkan HUD at 1280×720 and 100% DoF. The HUD can count repeated
-presentations of the same game frame. These are single samples, not a
-speedup over the earlier approximate 5.5 FPS campaign report.
+use the Vulkan HUD at 1280×720 and 100% DoF. The 6i run used FXAA and
+manual input. The 1,205 measured intervals include one 1.15 s pause.
+The routes and builds
+differ, so the historical rows are context rather than an A/B test.
 
 | Route | Duration | Presentation FPS | Mean / p95 / p99 (ms) | Longest interval |
 | --- | ---: | ---: | ---: | ---: |
-| Campaign | 61.00 s | 11.54 | 86.65 / 168.61 / 220.44 | 1.90 s |
-| Botzone | 60.06 s | 10.49 | 95.34 / 207.43 / 370.29 | 0.93 s |
+| Campaign (6i) | 60.01 s | **20.08** | 49.80 / 100.88 / 108.58 | 1.15 s |
+| Campaign (historical) | 61.00 s | 11.54 | 86.65 / 168.61 / 220.44 | 1.90 s |
+| Botzone (historical) | 60.06 s | 10.49 | 95.34 / 207.43 / 370.29 | 0.93 s |
 
-The following warm-cache headless captures count **decoded RSX flips**, not displayed FPS.
-Each covers 100 intervals with AVX2 Z16 packing and XXH3 enabled.
+### What changed
+
+These are separate measurements on the development machine. They
+cover different parts of a frame and cannot be added together.
+
+| Change | Measured impact |
+| --- | --- |
+| Batch up to eight geometry reports after GPU completion | Campaign throughput rose from 8.797 to 9.296 RSX flips/s |
+| Vectorize FP16 uploads, stage textures directly and run more SPU jobs natively | Campaign throughput rose from 9.334 to 9.889 RSX flips/s |
+| Fuse vertex index processing in the hybrid renderer | Vertex preparation fell from 11.90 to 8.37 ms per interval |
+| Group arithmetic checks in two Skinning loops (6h) | Captured loops took 13–14% less CPU time per call |
+| Check for FIFO work every 2 ms after boot (6i) | Campaign p95 fell from 110.11 to 107.23 ms in paired headless tests |
+
+Level 6c also added Vulkan visibility queries for light sources. This
+removed flares on the floor and characters in the tested opening scene.
+Some clothing still appeared darker in a later manual test.
+See [renderer experiments](docs/native-renderer.md) for comparisons,
+fallbacks and remaining visual issues.
+
+### Headless measurements
+
+These warm-cache captures count **decoded RSX flips**, not displayed FPS.
+The 6i sample covers 240 intervals; the historical samples cover 100 each.
+They are different workloads, not a controlled speedup comparison.
 
 | Route | RSX flips/s | Mean / p95 / p99 (ms) | FIFO thread CPU (ms/interval) | GPU command buffers (ms/interval) |
 | --- | ---: | ---: | ---: | ---: |
-| Campaign | 7.429 | 134.61 / 160.97 / 167.46 | 71.31 | 20.06 |
-| Botzone | 6.962 | 143.63 / 163.61 / 167.08 | 62.32 | 13.20 |
+| Campaign (6i, FXAA) | 11.497 | 86.98 / 107.89 / 112.24 | 43.93 | 17.69 |
+| Campaign (historical) | 7.429 | 134.61 / 160.97 / 167.46 | 71.31 | 20.06 |
+| Botzone (historical) | 6.962 | 143.63 / 163.61 / 167.08 | 62.32 | 13.20 |
 
 CPU and GPU work overlap. Campaign depth packing fell from 7.05 to 3.76 ms
 with AVX2 in one comparison. A separate change reduced full texture checking
 from 6.13 to 3.71 ms for 43.89 MiB per interval. Botzone spawn locations,
 objectives and draw counts vary. See the [measurement log](docs/performance.md)
 and [post-processing analysis](docs/post-processing.md) for reference runs.
+
+### Known limitations
 
 - CPU time in the command consumer, SPU work, delayed FIFO publication,
   depth readback and fence waits dominate the current frame budget.

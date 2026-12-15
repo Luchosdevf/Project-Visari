@@ -567,7 +567,34 @@ Numbers are individual observations; differences between runs are not error bars
 
 ## Interactive campaign and Botzone
 
-Both samples used the same running build (`301824c` with the HUD logging
+### Windowed campaign, level 6i (`ee5853a`)
+
+Run `PS3_K3_HUD_TRACE=1 ./scripts/native.sh 6i >build/window-6i.log 2>&1`.
+The Ryzen 5 5600G test machine used integrated Vega graphics, RADV,
+1280×720 Vulkan, FXAA, 100% DoF, Zen 3 geometry and post kernels,
+`K3_POST_COMPUTE=ON`, guarded fibers and the no-video view. All 11,104
+shader records hit the disk cache. Start with the first HUD timestamp
+after the player confirms control in the opening campaign. Stop at the
+first presentation at least 60 seconds later. Exclude the interval ending
+at the starting timestamp, which began before the sample.
+
+| Capture | Intervals | Duration | Presentation FPS | Mean / p95 / p99 (ms) | 1% low | Longest (ms) | Over 250 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `window-6i` | 1,205 | 60.014 s | 20.08 | 49.80 / 100.88 / 108.58 | 5.17 FPS | 1148.15 | 1 |
+
+The interval sum agreed with the monotonic endpoint difference to within
+0.01 ms. The slowest 13 intervals include the stall ending 4.82 seconds
+into the sample. The frame clock recorded 1,146 ms in presentation, with
+0.81 ms of presenter CPU over the HUD gap and no major faults. This
+localizes the delay but does not identify its cause. The earlier 6h
+4.22 s campaign gap did not recur in this window. No unique-frame or
+simulation rate was measured. This run did not cover Botzone.
+See [the profile breakdown](native-renderer.md) for separate paired
+headless comparisons and isolated kernel measurements.
+
+### Historical samples
+
+Both historical samples used the same running build (`301824c` with the HUD logging
 added in `1402963`), manual input, no-video disc view, 1280×720 Vulkan
 window, 100% DoF and guarded fibers. Each window started after the player
 confirmed control and ended at the first presentation past 60 seconds.
