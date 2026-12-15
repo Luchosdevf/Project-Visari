@@ -1,252 +1,227 @@
-# Native renderer — Early Proof of Concept
+# Renderizador nativo — Prueba de concepto inicial (Early Proof of Concept)
 
-## Manual cumulative profile (base `c749245`)
+## Perfiles acumulativos de uso manual (base `c749245`)
 
-Run `./scripts/native.sh 5` from the project root after rebuilding the
-Linux executable. The default disc view is `.local/no-video`; an optional
-second argument selects another disc root. This is an interactive launch
-using the normal save directory, menus and controller. No pad script or
-checkpoint selection is injected. Close the game before changing level.
+Tras recompilar en Linux, ejecutá `./scripts/native.sh 5` desde la raíz del proyecto. Por
+defecto se usa `.local/no-video`; el segundo argumento opcional indica otra raíz de disco. Se
+usan las partidas, los menús y el mando habituales, sin automatizar entradas ni seleccionar
+puntos de control. Cerrá el juego antes de cambiar de nivel.
 
-| Level | Adds to the previous level |
-|---|---|
-| 0 | Reference renderer, FXAA by launcher default, batched reports |
-| 1 | Hybrid transforms and U16 compaction, direct state writes in selected non-executing windows; retain the RSX mirror |
-| 2 | Publish complete 32-bit color rows from completed Vulkan staging memory without an intermediate host image |
-| 3 | Reuse unchanged own-target snapshots; up to 128 retired texture slots within the existing 64 MiB budget |
-| 4 | Direct mapped scene composition, paired blur jobs and eligible parallel motion/DoF loops (`K3_POST_COMPUTE=ON`, Zen 3 post and Vulkan) |
-| 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
-| 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
-| 6b | Same as 6, with temporary serial decoding after missed wakeups or long joins |
-| 6c | Same as 6b, plus Vulkan occlusion queries for single-quad light proxies |
-| 6d | Same as 6c, plus one fragment texture descriptor snapshot per draw |
-| 6e | Same as 6d, plus a fast SPU launch check |
-| 6f | Same as 6e, plus direct SPU function lookup (experimental) |
-| 6g | Same as 6f, plus bounded PAUSE backoff on contested reservation locks |
-| 6h | Same as 6g, plus grouped arithmetic checks in Skinning and LightProbes |
-| 6i | Same as 6h, with a 2 ms outer FIFO wait after the first flip |
+| Nivel | Qué añade al nivel anterior |
+| --- | --- |
+| 0 | Renderizador de referencia, FXAA predeterminado del lanzador e informes por lotes. |
+| 1 | Transformaciones híbridas, compactación U16 y escrituras directas de estado cuando no se ejecutan comandos. Conserva la copia del estado RSX. |
+| 2 | Publicación de filas de color completas de 32 bits desde la memoria de transferencia de Vulkan, sin imagen intermedia en CPU. |
+| 3 | Reutilización de instantáneas sin cambios del destino de renderizado y hasta 128 ranuras de texturas retiradas dentro del límite de 64 MiB. |
+| 4 | Composición directa en memoria mapeada, desenfoques por pares y bucles paralelos compatibles de movimiento y DoF. Requiere `K3_POST_COMPUTE=ON`, posprocesamiento Zen 3 y Vulkan. |
+| 5 | Módulos nativos 01140F00 y 010E4380, con tablas de selectores PB si están activas. Máscara 2047. |
+| 6 | Un hilo auxiliar comparte la decodificación en bloques de 256 vértices para dibujos preparados de al menos 2048 vértices y 128 KiB de salida. |
+| 6b | Vuelve temporalmente al procesamiento en serie si el hilo auxiliar llega tarde o tarda en terminar. |
+| 6c | Consultas de oclusión Vulkan para luces representadas por un solo cuadrilátero. |
+| 6d | Una sola lectura de los descriptores de textura de fragmentos por dibujo. |
+| 6e | Comprobación rápida del inicio de tareas SPU. |
+| 6f | Búsqueda directa experimental de funciones SPU. |
+| 6g | Espera limitada con PAUSE al disputar bloqueos de reservas. |
+| 6h | Comprobaciones aritméticas agrupadas en Skinning y LightProbes. |
+| 6i | Espera externa del FIFO de 2 ms después del primer flip. |
 
-### Campaign startup and FIFO cadence (base `1c301b0`)
+### Inicio de campaña y frecuencia de consulta del FIFO (base `1c301b0`)
 
-The 6h interactive log showed a 4,220.7 ms presentation gap about 14.6 s
-after the first FXAA scene copy. WAIT_SIGNAL also occurred without gaps.
-No causal attribution yet. `PS3_K3_HUD_TRACE=1` now records process I/O,
-major faults, CPU and presenter CPU on window gaps >=250 ms, plus long
-frame-clock stages (`[hud-stall]`, `[frame-stall]`). These are elapsed
-times including scheduling delays, not exclusive CPU times.
+En 6h se registró una pausa de 4,220.7 ms unos 14.6 s después de la primera copia de escena con
+FXAA. WAIT_SIGNAL también apareció sin pausas. La causa sigue sin determinarse.
+`PS3_K3_HUD_TRACE=1` registra E/S, fallos de página mayores, CPU del proceso y del hilo de
+presentación en intervalos de al menos 250 ms, además de las etapas lentas del reloj de cuadros
+(`[hud-stall]`, `[frame-stall]`). El tiempo transcurrido incluye demoras de planificación.
 
-Isolated warm no-video campaign, `--cpu --launcher-aa -n 240`, seed
-`build/bot-nav/spirv`. Use temporary HDD1 except `start-disk` and
-`final-6i`. Times in ms. Compare within rows only. Controls omitted
-the tested variable. No measured gameplay interval reproduced the gap.
+Campaña aislada sin videos, caché precalentada `build/bot-nav/spirv`,
+`--cpu --launcher-aa -n 240`. HDD1 temporal salvo en `start-disk` y `final-6i`. Tiempos en ms.
+Compará solo dentro de cada fila. Los controles omitieron la variable estudiada. La pausa no se
+repitió durante los intervalos medidos.
 
-| Trial | Flips/s | Mean/p95/p99/max | 1% low | Presents |
+| Prueba | Flips/s | Media/p95/p99/máx. | Mínimo del 1 % | Presentaciones |
 | --- | --- | --- | --- | --- |
 | `start-disk` → `visari-start-ram` | 11.621 → 11.463 | 86.05/106.49/114.43/116.70 → 87.24/109.63/118.01/121.94 | 8.67 → 8.33 | 379 → 387 |
 | `visari-poll` d1/12/13/d4, 4 → 1 ms | 11.260 → 11.466 | 88.81/109.45/115.04/119.48 → 87.22/110.50/117.47/129.96 | 8.58 → 8.20 | 782 → 911 |
 | `visari-two` 11/d2/d3/14, 4 → 2 ms | 11.329 → 11.457 | 88.27/110.11/118.21/124.12 → 87.28/107.23/116.61/122.37 | 8.29 → 8.38 | 792 → 867 |
-| `visari-prefault` d1/12/13/d4, 2 ms plus executable prefault | 11.513 → 11.445 | 86.86/107.63/113.73/117.20 → 87.37/107.50/113.12/119.26 | 8.65 → 8.60 | 856 → 868 |
+| `visari-prefault` d1/12/13/d4, 2 ms con precarga del ejecutable | 11.513 → 11.445 | 86.86/107.63/113.73/117.20 → 87.37/107.50/113.12/119.26 | 8.65 → 8.60 | 856 → 868 |
 
-Reject RAM as a general fix despite removing four blocked cache write
-samples, 1 ms for tail latency, and prefault (313,560 KiB, 16.2–16.3 ms)
-for lower throughput. Retain 2 ms opt-in (`PS3_K3_FIFO_FAST_POLL=1`),
-same tick scheduling and guest synchronization. FIFO wall/CPU/link
-61.58/44.81/23.22 → 62.02/45.19/22.77, submit/fence/NV0039
-3.04/16.21/1.32 → 3.05/16.20/1.31, GPU 17.67/26.85% → 17.76/27.2%,
-~1,285 draws, 14.24–14.26 MiB uploads, 64.58 MiB feedback. Four major
-fault samples in poll-12, two in two-d2. No trace or CPU sample losses.
-Host presents are not unique frames. `final-6i` with HUD tracing: 11.497
-flips/s, 86.98/107.89/112.24/113.73, low 8.87, 429 presents. The final
-FIFO stage included the synchronous 8,600,378-span QA dump (4,872 ms
-stage, outside measurement); no such dump in the interactive log.
-CTest 7/7. Check the interactive startup again before promotion.
+Se descartó el HDD1 en RAM aunque eliminó cuatro muestras de escritura bloqueada. También se
+descartaron la espera de 1 ms por empeorar los intervalos lentos y la precarga del ejecutable
+(313,560 KiB en 16.2–16.3 ms) por reducir el rendimiento. Se mantuvo la espera opcional de 2 ms
+(`PS3_K3_FIFO_FAST_POLL=1`) con el mismo reloj y sincronización. FIFO total/CPU/enlace:
+61.58/44.81/23.22 → 62.02/45.19/22.77; envío/espera GPU/NV0039: 3.04/16.21/1.32 →
+3.05/16.20/1.31; GPU: 17.67/26.85% → 17.76/27.2%. Unos 1,285 dibujos, 14.24–14.26 MiB de cargas
+y 64.58 MiB de copias de color. Cuatro muestras de fallos mayores en poll-12 y dos en two-d2.
+Sin pérdidas de traza ni CPU.
 
-### Geometry kernels (base `839d13c`)
+Una presentación no implica una imagen nueva. `final-6i` con traza del panel: 11.497 flips/s,
+media/p95/p99/máximo 86.98/107.89/112.24/113.73, mínimo del 1 % de 8.87 y 429 presentaciones.
+La última etapa FIFO incluyó el volcado síncrono de 8,600,378 eventos (4,872 ms fuera de la
+medición). La sesión interactiva no hizo ese volcado. CTest 7/7. Repetir el inicio interactivo
+antes de adoptar el cambio por defecto.
 
-`./scripts/native.sh 6h` enables `PS3_K3_GEOMETRY_BATCH=1` (6g: 0).
-In the AVX2 kernels, accumulate four independent magnitude maxima up
-to the first local-store write. Preserve RTZ and zero canonicalization.
-On exceptional results, restore the current iteration's live inputs and
-resume the checked kernel before any store. Keep the checked suffix,
-including any loads that may alias earlier stores. 5868 requires the
-existing Skinning conversion path.
+### Rutinas de geometría (base `839d13c`)
 
-Private offline replay, eight captured states per Skinning loop, ABBA
-twice with geometry SIMD and conversions on, thread CPU µs/call.
-Grouped checks alone (200 calls/state) moved 5868 from 22.23 to 20.52.
-With single-source shuffles, vector shifts and unsigned conversion
-(800 calls/state), 53F8 16.51 → 14.30, 5868 22.03 → 18.99. Leave
-5D48 unchanged (4.45 → 4.46) and omit unmeasured 5F38. Synthetic
-zero-data 4638, 64–512 iterations, 5.86 → 5.57; no captured timing.
-`PS3_K3_GEOMETRY_BATCH=1 python3 tests/test_blurs.py k3_wws_skinning
-k3_wws_01100f00 mlaa` passed 2,560 geometry and 2,048 MLAA state
-comparisons plus 3M conversion checks. CTest 7/7 passed. Opt-in pending
-interactive testing; no whole-job, FIFO wait or frame-rate claim.
+`./scripts/native.sh 6h` activa `PS3_K3_GEOMETRY_BATCH=1` (6g: 0). Las rutinas AVX2 acumulan
+cuatro máximos de magnitud independientes hasta la primera escritura local. Conservan el
+redondeo hacia cero (RTZ) y la normalización del cero. Ante un resultado excepcional, restauran
+las entradas activas de la iteración y vuelven a la rutina verificada antes de escribir. El
+tramo final mantiene las comprobaciones, incluidas las lecturas que pueden coincidir con
+escrituras previas. 5868 requiere la conversión de Skinning existente.
 
-### Reservation contention (base `9d1cf5f`)
+Reproducción privada sin conexión: ocho estados por bucle de Skinning, dos series ABBA con SIMD
+y conversiones activas. CPU del hilo en µs por llamada. Solo agrupar comprobaciones (200
+llamadas por estado) redujo 5868 de 22.23 a 20.52. Con permutaciones de una fuente,
+desplazamientos vectoriales y conversión sin signo (800 llamadas por estado): 53F8 16.51 →
+14.30 y 5868 22.03 → 18.99. Se excluyeron 5D48 (4.45 → 4.46) y 5F38 (sin medir). Para 4638 con
+datos sintéticos a cero y 64–512 iteraciones: 5.86 → 5.57, sin tiempos de capturas reales.
 
-`./scripts/native.sh 6g` sets `PS3_K3_LOCK_BACKOFF=1` (6f: 0).
-After a failed exchange, issue 2, 4, then at most 8 PAUSE instructions
-per retry to reduce cache line traffic. Same acquire/release and reservation
-operations; an explicit `PS3_SPU_LOCK_POLL=1` takes precedence.
+`PS3_K3_GEOMETRY_BATCH=1 python3 tests/test_blurs.py k3_wws_skinning k3_wws_01100f00 mlaa`
+superó 2,560 comparaciones de geometría, 2,048 de MLAA y 3 millones de conversiones. CTest 7/7.
+Estas pruebas no miden tareas completas, esperas FIFO ni FPS.
 
-Warm isolated campaign, no videos, temporary HDD1, launcher FXAA, CPU
-sampling, `build/bot-nav/spirv`. Pre-change `reservebase-d1` (100):
-10.751 flips/s, mean/p95/p99/max 93.01/110.98/116.14/117.13 ms, low 8.54.
-Compare only within each series, controls omitted the override.
-`reserve-11/d2/d3/14` BAAB (100 each) rejected a 32-pause cap:
-10.742 → 10.850 flips/s, mean/p95/p99/max 93.09/110.63/117.16/118.16
-→ 92.17/111.53/115.78/122.26 ms, low 8.48 → 8.20. Lock CPU 16.18 →
-15.43 ms; the worst interval included a 28.90 ms geometry link.
+### Contención de reservas (base `9d1cf5f`)
 
-`reserve8-d1/12/13/d4` ABBA (150 each), 8-pause cap: 11.154 → 11.164
-flips/s, mean/p95/p99/max 89.65/108.77/115.07/123.07 →
-89.58/108.40/114.90/118.55 ms, low 8.47 → 8.52. Sampled lock CPU
-14.29 → 13.66 ms, FIFO wall/CPU/link 61.90/44.48/24.38 →
-61.33/44.07/24.81, submit/fence/NV0039 3.10/16.70/1.28 →
-3.11/16.55/1.28, GPU 18.03/26.65% → 17.85/26.5%, ~1,310 draws,
-490 → 494 presents. Uploads 14.75–14.89 MiB, feedback/depth 69.38/25.47
-MiB. One major fault in `reserve8-13` interval 34 (83.85 ms), retained.
-All five inputs acknowledged per run; no lost samples or ≥90 ms parks.
-Pinned SDK replay, SPU context registry fixtures and CTest 7/7 passed.
-Keep experimental: mixed pairs and higher link wait. No interactive or
-pixel comparison. Investigate the geometry waits in intervals 5–7.
+`./scripts/native.sh 6g` activa `PS3_K3_LOCK_BACKOFF=1` (6f: 0). Tras un intercambio fallido,
+cada reintento ejecuta 2, 4 y luego hasta 8 instrucciones PAUSE para reducir el tráfico de
+líneas de caché. Se conservan las operaciones de adquisición, liberación y reserva.
+`PS3_SPU_LOCK_POLL=1` tiene prioridad.
 
-### FIFO producer dispatch (base `52f50a4`)
+Campaña aislada sin videos, HDD1 temporal, FXAA, muestreo de CPU y `build/bot-nav/spirv`.
+Referencia `reservebase-d1` (100): 10.751 flips/s, media/p95/p99/máximo
+93.01/110.98/116.14/117.13 ms, mínimo del 1 % de 8.54. Comparar solo dentro de cada serie. Los
+controles omitieron la variable.
 
-Warm isolated no-video campaign, temporary HDD1, `build/bot-nav/spirv`,
-launcher FXAA, CPU sampling, 100 intervals per capture. Compare within
-each series only. `launch-d1/12/13/d4` ABBA tested 6d vs
-`PS3_K3_FAST_LAUNCH=1`: avoid inactive diagnostics and impossible stack
-resets for policy steps or depth-zero nonzero PCs. Keep step accounting,
-PC history, live flow watches, interrupts and all FIFO publication points.
-`directspu-11/d2/d3/14` BAAB tested 6e vs the SDK's existing
-`PS3_SPU_DIRECT_LOOKUP=1`. Controls omitted the tested variable.
+- `reserve-11/d2/d3/14` BAAB (100 por captura): se descartó el límite de 32. Rendimiento 10.742 → 10.850 flips/s, tiempos 93.09/110.63/117.16/118.16 → 92.17/111.53/115.78/122.26 ms, mínimo 8.48 → 8.20. CPU de bloqueo 16.18 → 15.43 ms. El peor intervalo incluyó un enlace de geometría de 28.90 ms.
+- `reserve8-d1/12/13/d4` ABBA (150 por captura), límite de 8: 11.154 → 11.164 flips/s, tiempos 89.65/108.77/115.07/123.07 → 89.58/108.40/114.90/118.55 ms, mínimo 8.47 → 8.52. CPU de bloqueo 14.29 → 13.66 ms, FIFO total/CPU/enlace 61.90/44.48/24.38 → 61.33/44.07/24.81, envío/espera GPU/NV0039 3.10/16.70/1.28 → 3.11/16.55/1.28, GPU 18.03/26.65% → 17.85/26.5%, unos 1,310 dibujos y 490 → 494 presentaciones. Cargas 14.75–14.89 MiB, color/profundidad 69.38/25.47 MiB.
 
-| Metric (ms unless specified) | 6d → 6e | 6e → 6f |
+Se incluyó un fallo mayor en `reserve8-13`, intervalo 34 (83.85 ms). Se confirmaron las cinco
+entradas por prueba, sin pérdidas ni esperas FIFO ≥90 ms. Pasaron la reproducción del SDK, los
+casos del registro de contextos SPU y CTest 7/7. Sigue siendo experimental por los resultados
+mixtos y la mayor espera de enlace. Sin comparación interactiva ni de píxeles. Investigar los
+intervalos 5–7 de geometría.
+
+### Despacho de productores FIFO (base `52f50a4`)
+
+Misma configuración aislada, 100 intervalos por captura. Comparar dentro de cada serie.
+`launch-d1/12/13/d4` ABBA comparó 6d con `PS3_K3_FAST_LAUNCH=1`. Evita diagnósticos inactivos y
+reinicios de pila imposibles al ejecutar módulos o con profundidad cero y PC distinto de cero.
+Conserva el conteo de pasos, historial de PC, vigilancia del flujo, interrupciones y
+publicaciones FIFO. `directspu-11/d2/d3/14` BAAB comparó 6e con `PS3_SPU_DIRECT_LOOKUP=1` del
+SDK. Los controles omitieron la variable.
+
+| Métrica (ms salvo indicación) | 6d → 6e | 6e → 6f |
 | --- | --- | --- |
-| Sampled launch / lookup CPU respectively | 12.42 → 8.07 | 11.70 → 5.92 |
-| FIFO wall/CPU/link | 65.53/46.37/25.57 → 65.01/46.09/24.52 | 64.89/46.01/24.86 → 65.27/46.33/24.25 |
-| Mean/p95/p99/max | 94.53/112.06/116.80/120.86 → 92.90/111.37/119.21/124.43 | 93.16/109.36/113.41/116.46 → 92.97/109.69/114.61/125.06 |
-| Flips/s and 1% low | 10.579/8.39 → 10.765/8.10 | 10.734/8.64 → 10.757/8.16 |
-| Submit/fence/NV0039 | 3.35/18.35/1.26 → 3.28/18.15/1.28 | 3.36/18.21/1.27 → 3.31/18.12/1.27 |
-| GPU/busy | 19.62/26.95% → 19.57/27.15% | 19.58/27.15% → 19.50/27.25% |
-| Draws per interval / total presents | 1398/329 → 1393/326 | 1397/328 → 1395/331 |
+| CPU muestreada de inicio y búsqueda, respectivamente | 12.42 → 8.07 | 11.70 → 5.92 |
+| FIFO total/CPU/enlace | 65.53/46.37/25.57 → 65.01/46.09/24.52 | 64.89/46.01/24.86 → 65.27/46.33/24.25 |
+| Media/p95/p99/máx. | 94.53/112.06/116.80/120.86 → 92.90/111.37/119.21/124.43 | 93.16/109.36/113.41/116.46 → 92.97/109.69/114.61/125.06 |
+| Flips/s y Mínimo del 1 % | 10.579/8.39 → 10.765/8.10 | 10.734/8.64 → 10.757/8.16 |
+| Envío/espera GPU/NV0039 | 3.35/18.35/1.26 → 3.28/18.15/1.28 | 3.36/18.21/1.27 → 3.31/18.12/1.27 |
+| GPU/ocupación | 19.62/26.95% → 19.57/27.15% | 19.58/27.15% → 19.50/27.25% |
+| Dibujos por intervalo / total presentaciones | 1398/329 → 1393/326 | 1397/328 → 1395/331 |
 
-Five acknowledged inputs each, uploads 15.20–15.21 MiB and feedback
-95.34 MiB per interval. No sampled major faults, trace/CPU losses or
-≥90 ms parks. Both candidate maxima included a wait at 11A50878
-without a matched writer and a geometry wait at 11A60BB4. Investigate
-that pair before promotion. Keep both opt-in: worse tail latency, no
-interactive or pixel comparison. Pinned SDK replay and CTest 7/7 passed.
+Cinco entradas confirmadas por prueba, 15.20–15.21 MiB de cargas y 95.34 MiB de copias de color
+por intervalo. Sin fallos mayores muestreados, pérdidas de traza o CPU ni esperas ≥90 ms. Ambos
+máximos incluyeron una espera en 11A50878 sin escritor identificado y otra de geometría en
+11A60BB4. Investigar ambas. Los perfiles siguen siendo opcionales por la peor latencia extrema
+y la falta de comparación visual e interactiva. Pasaron la reproducción del SDK y CTest 7/7.
 
-### Draw texture descriptors (base `b23966c`)
+### Descriptores de texturas por dibujo (base `b23966c`)
 
-`./scripts/native.sh 6d` sets `PS3_K3_DRAW_TEXTURES=1` instead of 0 (6c).
-Decode the sixteen fragment texture registers once for pipeline analysis
-and binding; keep guest data, resource lookup and invalidation live.
-`txcheck` used `verify` for 12 intervals and compared each reused descriptor
-against a fresh decode without mismatch. CTest 7/7 and pinned SDK replay passed.
+`./scripts/native.sh 6d` activa `PS3_K3_DRAW_TEXTURES=1` (6c: 0). Decodifica una vez los
+dieciséis registros de texturas de fragmentos para analizar el pipeline y vincular recursos.
+Mantiene actualizados los datos del juego, la búsqueda y la invalidación de recursos. En
+`txcheck`, `verify` comparó los descriptores reutilizados con una nueva decodificación durante
+12 intervalos sin diferencias. Pasaron CTest 7/7 y la reproducción del SDK.
 
-Warm isolated campaign, no videos, temporary HDD1, `build/bot-nav/spirv`,
-launcher FXAA and CPU sampling. ABBA 60 intervals each: `txdesc-01`
-(pre-change build), `txpair-11`, `txpair-12`, `txpair-03`. Pipeline lookup
-3.82 → 3.60 ms (2.64 → 2.49 µs/draw), texture binding 25.16 → 25.33 ms.
-Pooled 10.219 → 10.250 flips/s; mean/p95/p99/max 97.86/117.03/127.44/129.47
-→ 97.56/116.16/122.33/123.70 ms, 1% low 7.78 → 8.13. Presents 191 → 190.
-FIFO wall/CPU/link 69.06/47.54/25.62 → 68.65/47.62/25.74 ms, fence
-20.54 → 20.21, NV0039 1.26 → 1.26 ms, GPU 21.85 → 21.54 ms,
-busy 27.2 → 26.6%, ~1,446 draws and 15.65–15.67 MiB uploads per interval.
-All five inputs acknowledged, no dropped trace/CPU samples or sampled major
-faults. Keep opt-in: small overall difference, no pixel or interactive
-comparison. Recheck FIFO producer waits in longer runs.
+Campaña con la misma configuración aislada. ABBA, 60 intervalos por captura: `txdesc-01`
+(versión anterior), `txpair-11`, `txpair-12`, `txpair-03`. Búsqueda de pipeline 3.82 → 3.60 ms
+(2.64 → 2.49 µs por dibujo), vinculación de texturas 25.16 → 25.33 ms. Total 10.219 → 10.250
+flips/s; media/p95/p99/máximo 97.86/117.03/127.44/129.47 → 97.56/116.16/122.33/123.70 ms,
+mínimo del 1 % 7.78 → 8.13. Presentaciones 191 → 190. FIFO total/CPU/enlace 69.06/47.54/25.62 →
+68.65/47.62/25.74 ms, espera GPU 20.54 → 20.21, NV0039 1.26 → 1.26 ms, GPU 21.85 → 21.54 ms,
+ocupación 27.2 → 26.6%, unos 1,446 dibujos y 15.65–15.67 MiB de cargas por intervalo. Cinco
+entradas confirmadas, sin pérdidas de traza ni CPU ni fallos mayores muestreados. Cambio
+opcional por la escasa diferencia global y la falta de comparación de píxeles e interactiva.
+Repetir con capturas más largas.
 
-### Light visibility (base `ed90e72`)
+### Visibilidad de las luces (base `ed90e72`)
 
-`./scripts/native.sh 6c` enables `PS3_K3_LIGHT_VISIBILITY=1`. In `nr-tex`,
-149 clear/report intervals contained a single quad with LEQUAL testing,
-no color mask and no depth writes. Returning visible unconditionally can
-allow hidden emitters to produce flares. Measure only this pattern with
-a real depth attachment, consume each query once, and return zero only
-for a completed query with no passing samples. Retain 0xffff for visible
-or unknown results. This is binary visibility, not exact sample counting.
-The eight-report bound, timestamps and publication after GPU completion
-remain in place. Reset groups of 32 outside render passes in a 256-slot pool.
+`./scripts/native.sh 6c` activa `PS3_K3_LIGHT_VISIBILITY=1`. En `nr-tex`, 149 intervalos entre
+borrado e informe contenían un solo cuadrilátero con prueba LEQUAL, sin máscara de color ni
+escrituras de profundidad. Devolver siempre «visible» permitía destellos de emisores ocultos.
+Solo se mide este patrón con un búfer de profundidad real. Cada consulta se consume una vez y
+devuelve cero únicamente si terminó sin muestras visibles. Para resultados visibles o
+desconocidos se conserva 0xffff. Es visibilidad binaria, no un conteo exacto. Se mantienen el
+límite de ocho informes, las marcas temporales y la publicación tras la finalización de la GPU.
+Las consultas se reinician en grupos de 32 fuera de los pases de renderizado, con 256 ranuras.
 
-Isolated warm campaign, no videos, temporary HDD1, launcher FXAA,
-`build/bot-nav/spirv`. Initial `light-6b` missed the gameplay marker;
-`light-postref` reached it. In a separate diagnostic build, `light-control`
-and `light-ref` measured queries but kept all proxies visible (6b and
-6b-postref). Both showed bright spots on the cabin floor and characters.
-`light-depth` used zero for occluded proxies and removed those spots
-(60 intervals each). Captures are private and not frame-locked.
+Campaña aislada sin videos, HDD1 temporal, FXAA y `build/bot-nav/spirv`. `light-6b` no alcanzó
+el marcador de partida; `light-postref` sí. En una compilación de diagnóstico, `light-control`
+y `light-ref` midieron las consultas pero mantuvieron visibles todos los emisores (6b y
+6b-postref). Ambos mostraron puntos brillantes en el suelo de la cabina y los personajes.
+`light-depth` devolvió cero para emisores ocultos y eliminó esos puntos (60 intervalos por
+prueba). Las capturas privadas no están sincronizadas cuadro a cuadro.
 
-Final `light-6c`: 150 intervals, every third presentation dumped, 106
-distinct consecutive samples saved, zero lost trace events. The same
-floor and torso artifacts were absent in the matched view. The log
-reported 18,389 occluded of 24,576 measured before trace completion,
-including startup. No clear black coat flash reproduced. Check later
-campaign scenes and any missing visible lights before promotion.
-Diagnostic only: 10.715 flips/s, 93.33/113.40/120.63 ms mean/p95/p99,
-8.14 low, 251 presents. FIFO wall/CPU/link 60.06/43.32/22.80 ms,
-submit/fence 3.00/16.28 ms, GPU 17.91 ms/25.5%, 1,310 draws. No
-worker CPU samples or interactive rate comparison. SDK patch replay
-and the GCM and draw fixtures passed.
+`light-6c`: 150 intervalos, una captura cada tres presentaciones, 106 muestras consecutivas
+distintas y cero eventos perdidos. Desaparecieron los defectos en el suelo y los torsos de la
+vista equivalente. Antes de cerrar la traza, incluido el arranque, 18,389 de 24,576 consultas
+indicaron oclusión. No se reprodujo claramente el parpadeo negro del abrigo. Falta revisar
+otras escenas y posibles luces visibles ausentes.
 
-Manual level 6 after `56f1f49`: clean exit, occasional FPS drops, no
-reported graphical issues. The log does not attribute the drops. Compare
-`./scripts/native.sh 6b` with `6` in the same scene. Level 6b skips the next
-8 eligible helper wakeups after an unclaimed job, 32 after a join of at
-least 100 µs or 128 after a join of at least 1 ms. It always finishes
-the current draw first. `[vertex-backoff]` reports sampled decisions.
+Solo diagnóstico: 10.715 flips/s, media/p95/p99 93.33/113.40/120.63 ms, mínimo 8.14, 251
+presentaciones. FIFO total/CPU/enlace 60.06/43.32/22.80 ms, envío/espera 3.00/16.28 ms, GPU
+17.91 ms/25.5%, 1,310 dibujos. Sin muestras de CPU de los hilos auxiliares ni comparación
+interactiva. Pasaron la reproducción de parches y los casos de GCM y dibujo.
 
-Manual campaign report (`589bfe2`, 6b): intermittent black flashes on
-other characters' coats and apparent bloom through walls and floors.
-The log shows late helper starts and slow joins, not a causal link to
-either visual issue. Compare the same checkpoint, camera and movement;
-record each symptom independently. No automated runs for this report.
+### Pruebas manuales y perfiles de diagnóstico
 
-| Argument to `scripts/native.sh` | Change relative to 6b |
-|---|---|
-| `5` | Serial vertex decode, including no helper backoff |
-| `6b-postref` | Remove the stage 4 compute profile, keeping FXAA |
-| `6b-snapshot` | Disable retained feedback and restore the original image pool |
-| `6b-fullhash` | Full guest texture hashes on each frame's first cache check; does not detect all within-frame writes |
-| `0` | Reference for issues that persist across profiles |
+Nivel 6 tras `56f1f49`: salida normal, caídas ocasionales de FPS sin causa identificada ni
+errores gráficos informados. Compará `./scripts/native.sh 6b` con `6` en la misma escena. El
+nivel 6b omite las siguientes 8 activaciones del hilo auxiliar si no tomó una tarea, 32 si la
+espera final fue de al menos 100 µs o 128 si alcanzó 1 ms. Siempre termina antes el dibujo
+actual. `[vertex-backoff]` registra una muestra de las decisiones.
 
-Manual startup failure (`92eb4bc`, level 6): SIGABRT during `cellPadInit`
-in SDL2-compat `SDL_NumJoysticks`. The core had no vertex helper thread,
-no pending work and a zero chunk cursor. Serialize Linux controller access
-and Vulkan event pumping as a mitigation; earlier heap corruption is still
-possible. Default to level 5 pending manual confirmation.
+Campaña manual (`589bfe2`, 6b): destellos negros intermitentes en los abrigos y brillo aparente
+a través de paredes y pisos. El registro muestra inicios tardíos y esperas largas, sin
+demostrar causalidad. Comparar el mismo punto de control, cámara y movimiento. Registrar cada
+síntoma por separado. No se automatizó esta prueba.
 
-Manual level 5 feedback (`634b772`): higher FPS peaks, no observed visual
-issues. No sustained FPS or percentile measurements. Level 6 uses the same
-FIFO owner for all Vulkan calls and lets it finish without waiting for an
-unclaimed job. Compare with level 5 for stutter and geometry errors.
-No automated gameplay or differential results for this profile. The previous
-2047 timing tails and scene composition costs are reasons to keep these
-levels opt-in. Use the preceding level to isolate a regression. The normal
-launcher does not select these levels. This is still a hybrid implementation:
-draw execution, unsupported packets, guest-visible transfers, some post jobs
-and SPU scheduling remain on the existing paths.
+| Argumento de `scripts/native.sh` | Diferencia respecto a 6b |
+| --- | --- |
+| `5` | Decodificación en serie sin hilo auxiliar ni espera adaptativa. |
+| `6b-postref` | Desactiva el cómputo del nivel 4 y conserva FXAA. |
+| `6b-snapshot` | Desactiva la reutilización de copias de color y recupera el conjunto original de imágenes. |
+| `6b-fullhash` | Verifica la textura completa en la primera consulta de caché de cada cuadro. Puede omitir cambios posteriores dentro del cuadro. |
+| `0` | Referencia para problemas que persisten entre perfiles. |
 
-Linux x86-64, base `a71ee2b`. `scripts/run.sh --renderer hybrid` opts into
-two synchronous substitutions. The default is `legacy`. The custom FIFO
-walker is a separate setting; `--fifo legacy` bypasses its packet path.
+Fallo de inicio (`92eb4bc`, nivel 6): SIGABRT durante `cellPadInit` en `SDL_NumJoysticks` de
+SDL2-compat. El volcado no mostraba hilo auxiliar de vértices ni trabajo pendiente y el cursor
+de bloques estaba en cero. Se serializaron el acceso a los mandos y el procesamiento de eventos
+Vulkan en Linux. No se descarta una corrupción previa de memoria. El nivel 5 sigue siendo el
+predeterminado.
 
-* Directly consume aligned transform packets in the known MAIN arena,
-  one big-endian word at a time. Retain the dispatch bank and command
-  mirror. Fall back on read diagnostics, crossing a mapping boundary or
-  an unsupported method. No report, semaphore or draw is deferred.
-* Compact single-base U16 indices while reading them. Keep restart cuts in
-  occurrence space and retain the first occurrence of each vertex. The
-  contiguous case without restarts avoids a branch per occurrence.
-  `PS3_K3_FUSED_INDEX=0` isolates transforms in hybrid mode.
+Nivel 5 (`634b772`): picos de FPS mayores sin errores visuales observados. Sin mediciones
+sostenidas ni percentiles. En 6, el mismo hilo FIFO realiza todas las llamadas Vulkan y puede
+terminar sin esperar una tarea que nadie tomó. Comparar con 5 ante tirones o errores de
+geometría. No hubo pruebas automatizadas de partida ni diferenciales para ese perfil. Los
+tiempos extremos de la máscara 2047 y el costo de composición justifican mantener los niveles
+opcionales. Usá el nivel anterior para aislar regresiones. El lanzador normal no los activa. El
+diseño sigue siendo híbrido: dibujos, paquetes no compatibles, transferencias visibles, parte
+del posprocesamiento y planificación SPU mantienen las rutas existentes.
 
-## Private diagnostics
+### Sustituciones híbridas
 
-Use a fresh directory under `build/` and an isolated no-video QA root:
+Linux x86-64, base `a71ee2b`. `scripts/run.sh --renderer hybrid` activa dos sustituciones
+síncronas. El valor predeterminado es `legacy`. El recorrido del FIFO se configura aparte:
+`--fifo legacy` evita la ruta de paquetes propia.
+
+- Consumir directamente paquetes de transformación alineados en la región MAIN conocida, palabra por palabra en orden big-endian. Conservar el banco de despacho y la copia de comandos. Volver a la referencia ante diagnósticos de lectura, límites de mapeo o métodos no compatibles. No aplazar informes, semáforos ni dibujos.
+- Compactar índices U16 de base única durante la lectura. Conservar los cortes de reinicio por posición y la primera aparición de cada vértice. La ruta contigua sin reinicios evita una bifurcación por aparición. `PS3_K3_FUSED_INDEX=0` permite probar solo las transformaciones en modo híbrido.
+
+## Diagnósticos privados
+
+Usá un directorio nuevo en `build/` y una raíz de pruebas aislada sin videos:
 
 ```sh
 PS3_K3_RENDERER=hybrid python3 profiling/campaign.py build/captures/sample \
@@ -257,67 +232,56 @@ build/visari-replay "$frame" "$frame.tex"
 build/visari-indices "$frame.idx"
 ```
 
-Add `--botzone -n 40` for the alternate route. The runner invokes both
-checks. Between the fourth and fifth eligible FIFO flips it saves local
-ABI data (including private game content) with exclusive creation and mode
-0600. Keep all three files together and private. Use the same SDK build.
-Do not use these runs for throughput measurements: they include file I/O
-and disable fused index collection during the recorded interval.
+Para la otra ruta agregá `--botzone -n 40`. El lanzador ejecuta ambas comprobaciones. Entre el
+cuarto y el quinto flip válido guarda datos ABI locales, incluido contenido privado del juego,
+con creación exclusiva y permisos 0600. Conservá los tres archivos juntos y en privado. Usá la
+misma compilación del SDK. Estas pruebas incluyen E/S de archivos y desactivan la recopilación
+fusionada de índices durante la captura, por lo que no sirven para medir rendimiento.
 
-* `.vsr`: initial and final dispatcher state with callbacks removed, plus
-  up to 1,048,576 normalized method writes. Compare against the SDK after
-  every substituted block and against the captured final state.
-* `.idx`: up to 64 MiB of eligible references after restart filtering.
-  Compare both unique prefixes and occurrence maps. Worker throughput is
-  for independent immutable inputs only; live draws remain ordered.
-* `.tex`: up to 128 MiB of input and output from tightly packed 2D/face
-  uploads. Recompute layouts and compare decoded bytes. Cache hits, volume
-  uploads and resident render targets are outside this check.
+- `.vsr`: estados inicial y final del despachador sin funciones de retorno y hasta 1,048,576 escrituras normalizadas. Comparar con el SDK tras cada bloque sustituido y con el estado final capturado.
+- `.idx`: hasta 64 MiB de referencias tras filtrar reinicios. Comparar prefijos únicos y mapas de apariciones. El rendimiento paralelo solo corresponde a entradas independientes e inmutables. Los dibujos en vivo mantienen su orden.
+- `.tex`: hasta 128 MiB de entradas y salidas de cargas compactas 2D o de caras. Recalcular disposiciones y comparar los bytes decodificados. No cubre aciertos de caché, texturas volumétricas ni destinos residentes.
 
-These are component replays. Full Vulkan frame replay still needs shader,
-vertex and attachment data, resource versions, transfers and ordered guest
-publications. Dispatcher equality alone cannot establish pixel equivalence.
+Son reproducciones por componente. Para reproducir cuadros Vulkan completos aún faltan shaders,
+vértices, imágenes adjuntas, versiones de recursos, transferencias y publicaciones ordenadas en
+memoria emulada. La igualdad del despachador no demuestra igualdad de píxeles.
 
-## Campaign results
+## Resultados de campaña
 
-720p headless, launcher FXAA, isolated HDDs, warm shader seed, CPU sampling.
-Each leg has 100 intervals. Numbers are flips, not interactive frame rates.
+720p sin ventana, FXAA del lanzador, discos aislados, caché precalentada y muestreo de CPU.
+Cada tramo tiene 100 intervalos. Se cuentan flips, no FPS interactivos.
 
-| Experiment | flips/s | mean/p95/p99 ms | 1% low | max ms |
+| Experimento | flips/s | media/p95/p99 ms | Mínimo del 1 % | máx. ms |
 |---|---:|---:|---:|---:|
-| `nrab` legacy | 10.065 | 99.36/119.33/125.37 | 7.07 | 147.64 |
-| `nrab` transforms | 10.127 | 98.75/115.51/121.59 | 8.08 | 125.06 |
-| `nrfast` + `nrrev` transforms | 10.055 | 99.45/118.53/124.78 | 7.77 | 133.01 |
-| `nrfast` + `nrrev` transforms and fused indices | 10.269 | 97.38/115.95/121.54 | 8.09 | 125.02 |
+| `nrab` referencia | 10.065 | 99.36/119.33/125.37 | 7.07 | 147.64 |
+| `nrab` transformaciones | 10.127 | 98.75/115.51/121.59 | 8.08 | 125.06 |
+| `nrfast` + `nrrev` transformaciones | 10.055 | 99.45/118.53/124.78 | 7.77 | 133.01 |
+| `nrfast` + `nrrev` transformaciones e índices fusionados | 10.269 | 97.38/115.95/121.54 | 8.09 | 125.02 |
 
-`nrab` ABBA reduced FIFO CPU from 53.58 to 52.35 ms. The first fused loop
-(`nridx`, BAAB) was nearly neutral at 98.10 vs 98.04 ms. Specializing the
-contiguous run (`nrfast` ABBA, `nrrev` BAAB) reduced vertex preparation
-from 11.90 to 8.37 ms. FIFO CPU fell from 53.51 to 49.61 ms while link
-wait rose from 23.07 to 24.98 ms. GPU time remained around 19.5 ms.
-These measurements overlap. The largest remaining CPU-side group in
-`nrrev-14` was textures/feedback (25.15 ms including 5.70 ms of waits).
+`nrab` ABBA redujo la CPU del FIFO de 53.58 a 52.35 ms. El primer bucle fusionado (`nridx`,
+BAAB) apenas cambió el tiempo: 98.10 frente a 98.04 ms. Especializar el tramo contiguo
+(`nrfast` ABBA, `nrrev` BAAB) redujo la preparación de vértices de 11.90 a 8.37 ms. La CPU del
+FIFO bajó de 53.51 a 49.61 ms mientras la espera de enlace subió de 23.07 a 24.98 ms. El tiempo
+de GPU se mantuvo cerca de 19.5 ms. Las mediciones se superponen. El mayor costo restante en
+CPU de `nrrev-14` fue texturas y copias de color (25.15 ms, con 5.70 ms de espera).
 
-## Differential checks (`b32945e`)
+## Comprobaciones diferenciales (`b32945e`)
 
-The recorded interval is a correctness sample, not a timing sample.
-`nr-tex` used a 12-interval campaign route; `nr-tex-bot` used 40 intervals
-and showed deployed Botzone gameplay. Both used hybrid, launcher FXAA,
-`build/bot-nav/spirv`, temporary HDD1 and CPU samples.
+La captura comprueba la corrección, no el rendimiento. `nr-tex` cubrió 12 intervalos de campaña
+y `nr-tex-bot`, 40 de Botzone con el jugador desplegado. Ambas usaron modo híbrido, FXAA del
+lanzador, `build/bot-nav/spirv`, HDD1 temporal y muestras de CPU.
 
-| Capture | Methods | Transform packets | U16 references / unique | Levels / decoded bytes |
+| Captura | Métodos | Paquetes de transformación | U16 referencias / únicas | Niveles / bytes decodificados |
 |---|---:|---:|---:|---:|
 | `nr-tex` | 133559 | 7974 | 789561 / 383634 | 253 / 21133368 |
 | `nr-tex-bot` | 163479 | 7127 | 1256922 / 653094 | 332 / 17898416 |
 
-All three comparisons matched. The campaign texture data also matched
-with `PS3_RSX_VECTOR_FP16=1` in the replay process. Flipping one bit in
-the last decoded level caused rejection at method 133308. The earlier
-`nr-ref`, `nr-bot`, `nr-index` and `nr-bot-index` samples covered the
-dispatcher and, for the latter two, U16 remapping only.
+Las tres comparaciones coincidieron. Las texturas de campaña también coincidieron al reproducir
+con `PS3_RSX_VECTOR_FP16=1`. Invertir un bit del último nivel decodificado provocó el rechazo
+en el método 133308. Las muestras anteriores `nr-ref`, `nr-bot`, `nr-index` y `nr-bot-index`
+cubrían el despachador y, en las últimas dos, la reasignación U16.
 
-CTest passed 7/7, including restart and contiguous draws, and the pinned
-SDK regenerated identically. Eight synthetic Vulkan readbacks matched
-with fused indices toggled. They do not establish coverage of the fast
-path in every scene. Keep hybrid opt-in until guest publications and
-rendered attachments can be compared on the same recorded gameplay inputs.
+CTest 7/7, incluidos reinicios y dibujos contiguos. La regeneración del SDK fue idéntica. Ocho
+lecturas sintéticas de Vulkan coincidieron al alternar los índices fusionados. Esto no
+demuestra que todas las escenas usen la ruta rápida. Mantener el modo híbrido opcional hasta
+comparar publicaciones en memoria e imágenes renderizadas con las mismas entradas grabadas.

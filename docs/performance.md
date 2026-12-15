@@ -1,501 +1,422 @@
-# Campaign and Botzone measurement notes
+# Mediciones de campaña y Botzone
 
-See [native renderer measurements](native-renderer.md) for `nrab`, `nridx`,
-`nrfast`, `nrrev` and private command, index and texture replay coverage.
+Consultá las [mediciones del renderizador nativo](native-renderer.md) para `nrab`, `nridx`,
+`nrfast`, `nrrev` y las reproducciones privadas de comandos, índices y texturas.
 
-## Draw analysis, step attribution and fiber stalls (base `263bb15`)
+Los registros técnicos conservan el punto decimal y la coma de millares de las herramientas.
+Salvo indicación, los tiempos son milisegundos por intervalo entre flips de RSX. Las columnas
+de CPU y esperas se superponen. El mínimo del 1 % se calcula a partir del tiempo medio del 1 %
+de intervalos más lentos.
 
-Linux, no CMake build type, launcher FXAA, isolated no-video QA route,
-temporary HDD1, `build/bot-nav/spirv` seed unless specified. Times in ms
-per RSX flip interval. CPU and wait columns overlap. Interactive rate
-unmeasured. 30 distinct frames/s requires a 33.33 ms budget.
+## Análisis de dibujos, atribución de pasos y pausas de fibras (base `263bb15`)
 
-### Draws and synchronization
+Linux, tipo de compilación CMake vacío, FXAA del lanzador, campaña aislada sin videos, HDD1
+temporal y caché inicial `build/bot-nav/spirv` salvo indicación. No se midió la tasa
+interactiva en esta serie. Generar 30 cuadros distintos por segundo exige un presupuesto de
+33.33 ms.
 
-`drawopt-a/b` ABBA, 100 intervals each. A: original unoptimized shader
-analysis (`-DK3_OPT_RSX_PROGRAMS=OFF`); B: `-O2` for the two decompilers
-only. Sizing and input analysis still run on pipeline hits.
+### Dibujos y sincronización
 
-| Mode | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+`drawopt-a/b` ABBA, 100 intervalos por captura. A: análisis de shaders original sin optimizar
+(`-DK3_OPT_RSX_PROGRAMS=OFF`). B: `-O2` solo para los dos descompiladores. El cálculo de
+tamaños y el análisis de entradas se ejecutan incluso con aciertos de caché del pipeline.
+
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. | CPU/cola de hilos | FIFO total/CPU/enlace | Envío/espera GPU/NV0039 | GPU/ocupación | Dibujos |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 9.925/7.95 | 100.76/117.59/125.42/125.92 | 613.85/49.50 | 78.64/59.60/18.65 | 3.38/18.07/1.60 | 19.46/26.9% | 1521 |
 | B | 10.079/7.97 | 99.21/117.93/124.17/126.55 | 606.65/49.23 | 72.96/54.07/22.61 | 3.35/17.97/1.55 | 19.40/26.9% | 1520 |
 
-Pipeline lookup 8.06 → 3.62, vertex fetch/layout 13.70 → 12.38.
-Staging 18.71–18.73 MiB. No major fault samples or lost events. More
-link wait absorbed much of the CPU benefit. Keep B for lower FIFO CPU;
-p95 and max did not improve. Eight Vulkan readbacks matched between
-separately built reference and optimized hosts with isolated caches.
+Búsqueda de pipeline 8.06 → 3.62; obtención y disposición de vértices 13.70 → 12.38.
+Transferencia intermedia 18.71–18.73 MiB. Sin muestras de fallos de página mayores ni pérdidas
+de eventos. La mayor espera de enlace absorbió buena parte del ahorro de CPU. Se mantuvo B por
+reducir la CPU del FIFO, aunque no mejoraron el p95 ni el máximo. Coincidieron ocho lecturas de
+Vulkan entre compilaciones independientes con cachés aisladas.
 
-`drawlarge` BAAB (100 each) queued one 1–4 MiB upload per lane per batch.
-Four synchronous submissions disappeared but waits moved to other flushes.
-Fence 17.94 → 18.00; mean/p95/p99 99.12/117.72/121.69 →
-99.96/118.72/123.80. Removed. `drawrecover` 99.25/117.93/126.76.
-`profiling/post_edges.py build/captures/rep-post 12 --coverage --gaps`
-counts untagged bytes including partial GETs. DoF read 612,928 and 286,560
-bytes with no traced write in the 64 KiB regions at 130B0000 and 130A0000.
-Keep guest publication; tracing does not cover all writers or readers.
+`drawlarge` BAAB (100 por captura) encoló una carga de 1–4 MiB por vía y lote. Se eliminaron
+cuatro envíos síncronos, pero las esperas pasaron a otras descargas de la cola. Espera de GPU
+17.94 → 18.00; media/p95/p99 99.12/117.72/121.69 → 99.96/118.72/123.80. Se retiró.
+`drawrecover`: 99.25/117.93/126.76.
 
-### Interpreter
+`profiling/post_edges.py build/captures/rep-post 12 --coverage --gaps` cuenta bytes sin
+etiquetar, incluidos los GET parciales. DoF leyó 612,928 y 286,560 bytes sin escritura
+registrada en las regiones de 64 KiB de 130B0000 y 130A0000. Conservar la publicación en
+memoria emulada: la traza no cubre todos los lectores y escritores.
 
-`drawinterp-11`: `SPU_INTERP_STATS=1`, then `python3 profiling/interp_inventory.py
-CAPTURE ELF --frames 40`. Event 46 samples every 256 steps. Gameplay
-shares 010F2180 21.9%, 01140F00 16.4%, 010E4380 11.4%, 011EC280 4.7%.
-The latter led the whole log. These are signature candidates, not CPU
-fractions; the separate whole-log check matched instruction bytes for
-all four. Step sampling off for timings.
+### Intérprete
 
-* `drawspu` 1823/1855/1887/1951/2047 and reverse (40 each): means
-  99.18/97.55/99.09/98.97/97.11. `drawlong` BAAB and `drawrev` ABBA
-  (100 each) 1823 → 2047: 99.61/117.89/122.50 → 98.80/119.33/125.53,
-  low 8.02 → 7.74. Reject the combined set for worse tails.
-* `drawsingle` BAAB and `drawconfirm` ABBA (100 each, same binary within
-  each series, fiber tracing off). Three major fault samples in
-  `drawconfirm-1823-0`, retained. No ≥90 ms parks or lost events.
+`drawinterp-11`: `SPU_INTERP_STATS=1`, luego
+`python3 profiling/interp_inventory.py CAPTURE ELF --frames 40`. El evento 46 toma una muestra
+cada 256 pasos. Proporciones durante la partida: 010F2180 21.9%, 01140F00 16.4%, 010E4380 11.4%
+y 011EC280 4.7%. La última encabezó el registro completo. Son firmas candidatas, no porcentajes
+de CPU. Otra comprobación confirmó los bytes de instrucciones de las cuatro. Se desactivó el
+muestreo de pasos al medir tiempos.
 
-| Mask | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | Interpreter | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+- `drawspu`: 1823/1855/1887/1951/2047 y orden inverso (40 por captura), medias 99.18/97.55/99.09/98.97/97.11. `drawlong` BAAB y `drawrev` ABBA (100 por captura), 1823 → 2047: 99.61/117.89/122.50 → 98.80/119.33/125.53, mínimo 8.02 → 7.74. Se descartó el conjunto por empeorar los intervalos más lentos.
+- `drawsingle` BAAB y `drawconfirm` ABBA (100 por captura, mismo binario en cada serie, sin traza de fibras). Se conservaron tres muestras de fallos mayores en `drawconfirm-1823-0`. Sin esperas FIFO ≥90 ms ni eventos perdidos.
+
+| Máscara | Flips/s / mínimo | Media/p95/p99/máx. | CPU/cola de hilos | Intérprete | FIFO total/CPU/enlace | Envío/espera GPU/NV0039 | GPU/ocupación | Dibujos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1823 | 10.122/8.03 | 98.80/117.04/121.25/126.67 | 605.96/46.60 | 38.85 | 72.03/53.09/23.09 | 3.37/18.00/1.59 | 19.35/26.8% | 1520 |
 | 1855 | 10.232/8.07 | 97.74/117.21/122.13/126.08 | 596.37/45.90 | 26.84 | 72.25/53.46/22.15 | 3.38/18.05/1.58 | 19.43/27.2% | 1520 |
 
-Select 1855 (add 010F2180) for lower worker CPU and lower mean in all
-four pairs. Small p95/p99 increases; no tail improvement claimed. Staging
-18.72–18.86 MiB. `drawfinal-default` without overrides 98.50/115.36/118.33,
-one major fault sample. `drawfinal-light` without CPU sampling or detailed
-RSX profiling 96.09/112.28/114.56; draw and present counts unavailable.
-CTest 4/4, 33,792 SPU leaf comparisons and pinned SDK replay passed.
+Se eligió 1855 (añade 010F2180) por el menor consumo de CPU de los hilos y la menor media en
+los cuatro pares. El p95 y el p99 subieron ligeramente. Transferencias intermedias 18.72–18.86
+MiB. `drawfinal-default` sin opciones forzadas: 98.50/115.36/118.33 y una muestra de fallo
+mayor. `drawfinal-light` sin muestreo de CPU ni perfil detallado de RSX: 96.09/112.28/114.56,
+sin conteos de dibujos ni presentaciones. Pasaron CTest 4/4, 33,792 comparaciones de funciones
+hoja SPU y la reproducción del SDK fijado.
 
-### Distinct images and Botzone
+### Imágenes distintas y Botzone
 
-Use `PS3RECOMP_VK_COMPARE_RGB=1` with RSX profiling and
-`profiling/campaign_table.py --pool CAPTURE`. Event 10 compares consecutive
-completed RGB readbacks ignoring alpha. This adds CPU work; use separately.
-`drawrgb-11`: 40/64 presentations changed (10.040/s). A changed pixel
-does not establish a new simulation step.
+Usá `PS3RECOMP_VK_COMPARE_RGB=1` con el perfilado RSX y
+`profiling/campaign_table.py --pool CAPTURE`. El evento 10 compara lecturas RGB consecutivas
+completadas sin considerar alfa. Medir por separado por el costo de CPU. `drawrgb-11`:
+cambiaron 40 de 64 presentaciones (10.040/s). Un píxel distinto no demuestra que la simulación
+haya avanzado.
 
-Use `PS3_K3_TRACE_FIBERS=1` and `profiling/fiber_waits.py CAPTURE N`.
-Event 47 spans a complete yield including other fibers. Optional memory
-watches identify overlapping writes; event 38 covers the entire atomic
-line, event 39 is only an attempt. Neither establishes a wakeup.
+Usá `PS3_K3_TRACE_FIBERS=1` y `profiling/fiber_waits.py CAPTURE N`. El evento 47 abarca la
+suspensión completa de una fibra, incluido el tiempo de otras fibras. La vigilancia opcional de
+memoria identifica escrituras superpuestas. El evento 38 cubre la línea atómica completa y el
+39 solo un intento. Ninguno prueba una reactivación.
 
-* `bot-drawfiber` (100, 1855, 11600000:11C00000) deployed. Interval 18
-  took 487.53 including 369.04 of shader builds; the cache gained 392
-  files. Interval 23 included a 263.97 FIFO park, with 5DE04 attempting
-  publication 1.31 before resume. `bot-counter` (100, 14700000:14780000)
-  had a 240.73 yield on 14E2E98C outside the watch, overlapping 203.88
-  of a park on 11A90828. `bot-counter-wide` (60, 1823, 14000000:15000000)
-  had a maximum complete yield of 25.24.
-* Seeded subsequent runs from `bot-drawfiber/spirv`. Rejected
-  `bot-fiber-seed` (100, 1,213,762 dropped events). `bot-fiber-short`
-  and `bot-fiber-repeat` (60 each, wide watches) observed maximum yields
-  of 43.30 and 27.30. Shorter yields sometimes ended within 0.16 of
-  PPU store attempts from 003348D4. No equivalent evidence for long ones.
-* `bot-drawfinal` (100, RGB + fiber tracing, no memory watches) deployed:
-  100/170 changed, 8.599/s, 116.29/135.28/161.25, max 366.10, low 2.73.
-  A 241.04 yield on 14B111EC overlapped 207.04 of a 284.19 FIFO park.
-  Different spawns and draw counts preclude comparing cache performance.
-  Identify the counter producer during a long stall before tuning scheduling.
+- `bot-drawfiber` (100, 1855, 11600000:11C00000) llegó al despliegue. Intervalo 18: 487.53, incluidos 369.04 de compilación de shaders. La caché sumó 392 archivos. El intervalo 23 incluyó una espera FIFO de 263.97. 5DE04 intentó publicar 1.31 antes de reanudar. `bot-counter` (100, 14700000:14780000) registró una suspensión de 240.73 en 14E2E98C fuera del rango vigilado, superpuesta con 203.88 de una espera en 11A90828. En `bot-counter-wide` (60, 1823, 14000000:15000000) la mayor suspensión completa fue de 25.24.
+- Las pruebas posteriores partieron de `bot-drawfiber/spirv`. Se rechazó `bot-fiber-seed` (100, 1,213,762 eventos perdidos). `bot-fiber-short` y `bot-fiber-repeat` (60 cada una, vigilancia amplia) registraron máximos de 43.30 y 27.30. Algunas suspensiones breves terminaron a menos de 0.16 de intentos de escritura PPU desde 003348D4. No hay evidencia equivalente para las largas.
+- `bot-drawfinal` (100, RGB y fibras, sin vigilancia de memoria) llegó al despliegue: 100/170 cambios, 8.599/s, 116.29/135.28/161.25, máximo 366.10, mínimo 2.73. Una suspensión de 241.04 en 14B111EC coincidió con 207.04 de una espera FIFO de 284.19. Las distintas apariciones y cantidades de dibujos impiden comparar cachés. Identificar al productor del contador durante una pausa larga antes de cambiar la planificación.
 
-## FP16 upload and WWS dispatch (base `b1f5708`)
+## Carga FP16 y despacho WWS (base `b1f5708`)
 
-Warm campaign, launcher FXAA, isolated QA HDD0, temporary HDD1, same
-`build/bot-nav/spirv` seed, CPU sampling. `phase2-end` ABBA, 100 intervals
-each, one binary. A sets `PS3_RSX_VECTOR_FP16=0 PS3_RSX_DIRECT_TEXTURE_UPLOAD=0
-PS3_K3_GFX_LIFTS=783`; B uses defaults. All times in ms/interval.
+Campaña con caché precalentada, FXAA, HDD0 aislado, HDD1 temporal, misma caché inicial
+`build/bot-nav/spirv` y muestreo de CPU. `phase2-end` ABBA, 100 intervalos por captura, un solo
+binario. A: `PS3_RSX_VECTOR_FP16=0 PS3_RSX_DIRECT_TEXTURE_UPLOAD=0 PS3_K3_GFX_LIFTS=783`. B:
+valores predeterminados.
 
-| Mode | RSX flips/s / low | Mean/p95/p99/max | Worker CPU/queue | Interpreter | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+| Modo | RSX flips/s / mínimo | Media/p95/p99/máx. | CPU/cola de hilos | Intérprete | FIFO total/CPU/enlace | Envío/espera GPU/NV0039 | GPU/ocupación | Dibujos |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 9.334/7.26 | 107.13/126.02/134.20/141.29 | 658.05/49.13 | 62.70 | 83.42/63.97/20.07 | 3.46/18.42/1.57 | 19.66/25.7% | 1520 |
 | B | 9.889/7.74 | 101.12/119.24/124.51/132.32 | 618.35/48.00 | 37.25 | 77.89/59.05/19.85 | 3.43/17.89/1.47 | 19.45/26.7% | 1520 |
 
-Texture decode/upload 11.06 → 6.97, CPU decode 3.61 → 0.95, staging
-1.23 → 0.11. Staging payload 18.71–18.73 MiB, feedback 95.34 MiB,
-depth 25.69 MiB. Host presents 337 → 325. No lost events, major fault
-samples or ≥90 ms parks. Worst B included a 29.65 ms LightProbes link.
-These are headless flip intervals, not presentation FPS.
+Decodificación y carga de texturas 11.06 → 6.97, decodificación en CPU 3.61 → 0.95, copia
+intermedia 1.23 → 0.11. Volúmenes: 18.71–18.73 MiB de transferencia intermedia, 95.34 MiB de
+color y 25.69 MiB de profundidad. Presentaciones 337 → 325. Sin eventos perdidos, fallos
+mayores muestreados ni esperas ≥90 ms. El peor intervalo B incluyó un enlace de LightProbes de
+29.65 ms. Se miden flips sin ventana, no FPS de presentación.
 
-### Screening and decision log
+### Evaluación y decisiones
 
-* `vkcost` 01233210, 40 each: control, descriptor reuse, state dedup,
-  batched clears averaged 105.76/105.83/107.00/106.69. One major fault
-  sample in 0-0. Clears cut GPU command buffers from ~129 to 116 but
-  increased link wait. Keep all three opt-in.
-* `texmap-local/main` (12 each, watched ranges C0000000:D0000000 and
-  11600000:12000000): 2,603 distinct 512-byte addresses in the latter
-  trace including warmup. `texlimit` BAAB, 100 each, restricted MAIN
-  0xBA 512-byte textures to 256 LRU slots. Mean/p95/p99 107.91/126.62/133.13
-  → 107.31/126.65/131.84. 15 major fault samples in 02 and two in 11.
-  Staging 18.71 → 18.66 MiB but decode/upload 11.82 → 12.11. Removed.
-* `texfp` 00/10/11/11/10/00, 100 each (FP16, direct). Mean/p95/p99
-  106.39/128.17/134.62 → 104.71/123.45/132.43 → 104.13/121.43/128.18.
-  Decode/upload 12.06 → 8.84 → 7.10. Enable both. Swap bytes within
-  components without floating-point conversion. Keep the existing
-  fallback for unsupported layouts and texture dumps. CTest 4/4 including
-  2,560 pitched cases, eight Vulkan readbacks equal with direct off/on,
-  residency and scene fixtures and pinned SDK replay passed.
-* `texlift` 783/799/1807 then reversed, 100 each. Baseline, 01191700,
-  0104E880: 106.94/128.26/140.93, 104.53/122.99/129.03,
-  101.49/121.79/124.69. Retained 72 ms runnable delay in 783-5.
-  `liftmatch` 1807/1823/783 then reversed, 100 each. 783 → 1807 → 1823:
-  103.80/123.67/132.56 → 101.94/119.73/127.24 → 101.97/120.41/127.08.
-  Interpreter 62.44 → 51.08 → 37.22; total worker CPU 637.60 → 632.70
-  → 625.09. Select both for lower CPU. 33,792 differential leaf checks,
-  including 9 and 34 entries respectively; not whole-overlay equivalence.
-* `limit` 8/16/4/scene then reversed, 40 each. Report submits 46.39,
-  36.74 and 65.06; mean 100.23, 100.76 and 101.39. Retain eight:
-  sixteen slowed both pairs and worsened tails. Removed limit experiment.
-  Mapped direct scene composition (eight reports) reduced staging 18.98
-  → 15.46 MiB in run 3 but averaged 102.01 ms. Leave optional.
-  `phase2-check` (40, report watches plus verify modes) matched 6,164
-  queued publications without observed pending accesses, 16 Motion Blur
-  and 16 DoF states and ≥64 mapped scene frames. Keep guest publication.
+- `vkcost` 01233210 (40 por captura): control, reutilización de descriptores, eliminación de estados duplicados y borrados por lotes promediaron 105.76/105.83/107.00/106.69. Una muestra de fallo mayor en 0-0. Los borrados redujeron los búferes de comandos GPU de unos 129 a 116, pero aumentó la espera de enlace. Las tres opciones siguen siendo experimentales.
+- `texmap-local/main` (12 por captura, rangos C0000000:D0000000 y 11600000:12000000): 2,603 direcciones distintas de bloques de 512 bytes en la segunda traza, incluido el calentamiento. `texlimit` BAAB, 100 por captura, limitó las texturas MAIN 0xBA de 512 bytes a 256 ranuras LRU. Media/p95/p99 107.91/126.62/133.13 → 107.31/126.65/131.84. 15 muestras de fallos mayores en 02 y dos en 11. Transferencias 18.71 → 18.66 MiB, pero decodificación y carga 11.82 → 12.11. Se retiró.
+- `texfp` 00/10/11/11/10/00, 100 por captura (FP16, carga directa). Media/p95/p99 106.39/128.17/134.62 → 104.71/123.45/132.43 → 104.13/121.43/128.18. Decodificación y carga 12.06 → 8.84 → 7.10. Se activaron ambas. Se intercambian bytes dentro de cada componente sin convertir a coma flotante. Se conserva la ruta anterior para formatos incompatibles y volcados de texturas. Pasaron CTest 4/4 con 2,560 casos de paso entre filas, ocho lecturas Vulkan con y sin carga directa, pruebas de residencia y escena y reproducción del SDK.
+- `texlift` 783/799/1807 y orden inverso, 100 por captura. Referencia, 01191700, 0104E880: 106.94/128.26/140.93, 104.53/122.99/129.03, 101.49/121.79/124.69. Se conservó una demora de planificación de 72 ms en 783-5. `liftmatch` 1807/1823/783 y orden inverso, 100 por captura. 783 → 1807 → 1823: 103.80/123.67/132.56 → 101.94/119.73/127.24 → 101.97/120.41/127.08. Intérprete 62.44 → 51.08 → 37.22; CPU total de los hilos 637.60 → 632.70 → 625.09. Se eligieron ambos módulos por su menor costo de CPU. 33,792 comparaciones diferenciales de funciones hoja, incluidas 9 y 34 entradas respectivamente. No acreditan equivalencia del módulo completo.
+- `limit` 8/16/4/escena y orden inverso, 40 por captura. Envíos de informes 46.39, 36.74 y 65.06; medias 100.23, 100.76 y 101.39. Se mantuvieron ocho y se retiró el ajuste experimental: dieciséis empeoró ambos pares y los intervalos lentos. La composición directa mapeada con ocho informes redujo la transferencia de 18.98 a 15.46 MiB en la ejecución 3 pero promedió 102.01 ms. Sigue siendo opcional. `phase2-check` (40, vigilancia de informes y verificación) confirmó 6,164 publicaciones en cola sin accesos pendientes observados, 16 estados de Motion Blur, 16 de DoF y al menos 64 cuadros mapeados. Se conserva la publicación en memoria emulada.
 
 ### Botzone
 
-`bot-texlift-watch` (60, mask 1823, `PPU_WWATCH=11800000`,
-`PPU_WWATCH_LEN=0x400000`, `PPU_WWATCH_MAX=2`,
-`PS3_FTRACE_MEMORY=11800000:11c00000`) reached deployment. 45/49
-non-SPU parks matched unique PPU 5DE04 continuation attempts. In the
-255.65 and 150.19 ms parks the attempts were only 2.63 and 3.80 ms
-before resume. Neither interval had a major fault; five samples elsewhere.
-`profiling/cpu_samples.py` now reports concurrent symbols for complete
-≥90 ms parks. Replay with matching ELF symbols found 166 and 53 samples
-in PPU fiber polling at 000C3864, concurrent with SPU arithmetic. Trace
-the producer of the polled values before changing scheduling.
-`bot-phase2-default` (60, no watches) deployed, 8.962 flips/s,
-111.58/129.00/166.56 ms, 6.00 low, 1,885 draws, no major faults or
-≥90 ms parks. One smoke run cannot establish a stall fix.
+`bot-texlift-watch` (60, máscara 1823, `PPU_WWATCH=11800000`, `PPU_WWATCH_LEN=0x400000`,
+`PPU_WWATCH_MAX=2`, `PS3_FTRACE_MEMORY=11800000:11c00000`) llegó al despliegue. De 49 esperas
+ajenas a SPU, 45 coincidieron con intentos únicos de continuación de PPU 5DE04. En esperas de
+255.65 y 150.19 ms los intentos ocurrieron solo 2.63 y 3.80 ms antes de reanudar. Sin fallos
+mayores en esos intervalos; cinco muestras en otros.
 
-## FIFO producers with bounded reports (base `00443b4`)
+`profiling/cpu_samples.py` muestra símbolos concurrentes en esperas completas ≥90 ms. Con los
+símbolos ELF correspondientes se hallaron 166 y 53 muestras del sondeo de fibras PPU en
+000C3864, simultáneas a operaciones aritméticas SPU. Rastrear el productor antes de cambiar la
+planificación. `bot-phase2-default` (60, sin vigilancia) llegó al despliegue: 8.962 flips/s,
+111.58/129.00/166.56 ms, mínimo 6.00, 1,885 dibujos, sin fallos mayores ni esperas ≥90 ms. Una
+sola prueba no confirma una solución.
 
-All series: warm FXAA campaign, isolated QA HDD0, temporary HDD1,
-`--launcher-aa --prime build/bot-nav/spirv --cpu`, 100 intervals per run.
-In `repq-native-14`, 67/69 matched geometry waits exposed 6.43 ms of
-production and 3.54 ms queued vs 0.13 ms in the final writer body per
-interval. Unlock waited a median 13.27 ms before selection vs 9 µs from
-entry to PUT. Target the upstream work, not the actual stores.
+## Productores FIFO con informes por lotes limitados (base `00443b4`)
 
-`K3_PB_SELECTORS` replaces PB.Geometry variable byte rotates and aligned
-word insertion masks with constant tables. No change to dispatch, DMA,
-labels or synchronization. `fifo-pb` BAAB (unused Skinning trial compiled
-but disabled), then `fifo-isolate` ABBA after removing that trial. A is
-OFF, B ON. Compare within each build series. Timings in ms/interval.
+Campaña FXAA precalentada, HDD0 aislado, HDD1 temporal,
+`--launcher-aa --prime build/bot-nav/spirv --cpu`, 100 intervalos por prueba. En
+`repq-native-14`, 67 de 69 esperas de geometría identificadas expusieron 6.43 ms de producción,
+3.54 ms en cola y solo 0.13 ms en el escritor final por intervalo. Unlock esperó una mediana de
+13.27 ms antes de la selección frente a 9 µs desde la entrada hasta PUT. Priorizar el trabajo
+previo a las escrituras.
 
-| Series | PB CPU A → B | Mean/p95/p99 A → B | Low A → B | Flips/s A → B |
+`K3_PB_SELECTORS` sustituye rotaciones variables de bytes y máscaras de inserción de palabras
+alineadas por tablas constantes en PB.Geometry. No cambia el despacho, DMA, etiquetas ni
+sincronización. `fifo-pb` BAAB con el experimento Skinning compilado pero inactivo; luego
+`fifo-isolate` ABBA sin ese experimento. A desactivado, B activado. Comparar dentro de cada
+serie.
+
+| Serie | PB CPU A → B | Media/p95/p99 A → B | Mínimo A → B | Flips/s A → B |
 | --- | --- | --- | --- | --- |
 | fifo-pb | 20.76 → 14.71 | 113.28/135.78/140.16 → 107.25/127.98/139.37 | 7.07 → 6.48 | 8.827 → 9.324 |
 | fifo-isolate | 19.75 → 14.51 | 108.73/127.16/135.94 → 108.65/129.72/137.54 | 6.74 → 7.14 | 9.197 → 9.204 |
 
-Across 400 intervals each, worker CPU/queue 675.41/64.59 → 660.77/54.84,
-PB selection CPU 20.26 → 14.61, FIFO wall/CPU/link 85.66/65.43/21.78 →
-83.32/63.69/21.42, submit/fence/NV0039 3.63/18.83/1.65 → 3.51/18.53/1.59.
-Skinning links 7.17 → 6.11 and LightProbes 5.27 → 4.82, but Unlock
-8.97 → 9.87. GPU 19.97/25.0% → 19.78/24.9%, 1520 draws, staging
-18.71 → 18.72 MiB, feedback/depth unchanged at 95.34/25.69 MiB.
-Mean/p95/p99/max 111.01/133.20/140.16/151.48 → 107.95/129.17/139.37/168.87,
-low 6.90 → 6.79. Retained 14 major fault samples in `fifo-pb-13`;
-the worst frame hit shader library page waits. No lost traces or CPU
-samples. No major faults in the isolated series. Enable on native 5600G
-for repeatable CPU reduction, not a repeatable throughput claim. All 16
-rotate selectors, 2,048 CWD cases and 33,792 leaf comparisons passed;
-CTest 3/3. With default configuration `fifo-pbwake-d1/d4` measured
-14.41/14.28 PB CPU ms.
+En 400 intervalos por modo: CPU/cola de hilos 675.41/64.59 → 660.77/54.84, CPU de selección PB
+20.26 → 14.61, FIFO total/CPU/enlace 85.66/65.43/21.78 → 83.32/63.69/21.42, envío/espera
+GPU/NV0039 3.63/18.83/1.65 → 3.51/18.53/1.59. Enlaces Skinning 7.17 → 6.11 y LightProbes 5.27 →
+4.82, pero Unlock 8.97 → 9.87. GPU 19.97/25.0% → 19.78/24.9%, 1520 dibujos, transferencia
+intermedia 18.71 → 18.72 MiB y color/profundidad estables en 95.34/25.69 MiB.
 
-Other trials:
+Media/p95/p99/máximo 111.01/133.20/140.16/151.48 → 107.95/129.17/139.37/168.87, mínimo 6.90 →
+6.79. Se incluyeron 14 muestras de fallos mayores en `fifo-pb-13`. El peor cuadro esperó
+páginas de la biblioteca de shaders. Sin pérdidas de traza ni CPU. Sin fallos mayores en la
+serie aislada. Se activó en el 5600G por reducir consistentemente la CPU, sin asegurar la misma
+mejora global. Pasaron 16 selectores de rotación, 2,048 casos CWD, 33,792 comparaciones de
+funciones hoja y CTest 3/3. `fifo-pbwake-d1/d4` con configuración predeterminada: 14.41/14.28
+ms de CPU PB.
 
-* `fifo-skin` ABBA, guarded fixed SHUFB selectors in 53F8/5868/5D48:
-  eight offline states each matched, 2,048 randomized GPR/LS comparisons
-  passed. Skinning CPU 33.82 → 31.19, mean/p95/p99 113.21/140.50/153.99
-  → 108.68/129.22/136.91. Control 04 had a 222.38 ms frame and one major
-  fault in a different interval. `fifo-cross-10-0` failed before the
-  campaign marker, cause unknown. Retry order 10/00/11/11/00/10 (fixed
-  selectors, post wake): 00 → 10 reduced Skinning CPU 33.51 → 31.39 but
-  107.58/126.09/130.31 → 108.48/127.01/134.28; 11 gave
-  108.22/126.41/131.83. Removed the selector trial.
-* With PB selectors enabled, `fifo-pbwake` ABBA then `fifo-pbrev` BAAB
-  compared default vs `PS3_K3_POST_WAKE=1`. First series median post-PUT
-  delay 1.90–2.19 → 0.022 ms. Mean 106.73 → 105.68 then 107.04 → 107.34.
-  Pooled mean/p95/p99/max 106.89/125.61/134.21/147.73 →
-  106.51/125.63/132.11/138.10, 9.355 → 9.389 flips/s, low 7.19 → 7.37.
-  One major fault sample in `fifo-pbrev-d2`. Unlock 9.34 → 8.25 but
-  total link wait 19.73 → 20.18. Keep wake optional. Investigate work
-  preceding Unlock selection, especially overlapping Upsample jobs.
+- `fifo-skin` ABBA, selectores SHUFB fijos verificados en 53F8/5868/5D48: coincidieron ocho estados por bucle y 2,048 comparaciones aleatorias GPR/LS. CPU Skinning 33.82 → 31.19; media/p95/p99 113.21/140.50/153.99 → 108.68/129.22/136.91. El control 04 incluyó un cuadro de 222.38 ms y un fallo mayor en otro intervalo. `fifo-cross-10-0` falló antes del marcador sin causa conocida. Repetición 10/00/11/11/00/10 (selectores fijos, reactivación tras el posprocesamiento): 00 → 10 redujo la CPU de 33.51 a 31.39 pero los tiempos pasaron de 107.58/126.09/130.31 a 108.48/127.01/134.28. 11 dio 108.22/126.41/131.83. Se retiraron los selectores experimentales.
+- Con selectores PB, `fifo-pbwake` ABBA y `fifo-pbrev` BAAB compararon los valores originales con `PS3_K3_POST_WAKE=1`. Mediana de demora tras PUT en la primera serie 1.90–2.19 → 0.022 ms. Media 106.73 → 105.68 y luego 107.04 → 107.34. Media/p95/p99/máximo combinados 106.89/125.61/134.21/147.73 → 106.51/125.63/132.11/138.10, 9.355 → 9.389 flips/s, mínimo 7.19 → 7.37. Una muestra de fallo mayor en `fifo-pbrev-d2`. Unlock 9.34 → 8.25 pero espera total de enlace 19.73 → 20.18. Mantener opcional e investigar tareas previas a Unlock, especialmente Upsample.
 
-## Linux Vulkan report default (base `02acd7a`)
+## Informes predeterminados de Vulkan en Linux (base `02acd7a`)
 
-Enable bounded reports to reduce per-report submissions, based on the
-783 BAAB below and manual play (user-reported 15–20 presentation FPS).
-`repq-default-d1`, warm isolated FXAA campaign with `rep-full` watches,
-no report override, 40 intervals: 46.20 report submits vs 178.82 in
-`repq-check0`. All 6,164 queued reports matched in order with no observed
-pending accesses. Keep watching for uninstrumented readers.
-Diagnostic only: 9.091 RSX flips/s, low 7.13, mean/p95/p99/max
-109.99/130.54/140.21/140.21 ms, worker CPU 663.65, FIFO wall/CPU/link
-77.34/56.01/29.04, submit/fence/NV0039 3.23/19.99/1.49, GPU 20.43
-(23.4%), 1,298 draws, 129.73 MiB feedback, 26.04 MiB depth per interval.
-67 host presents, no major fault samples. CTest 3/3 passed.
+Se activó el agrupamiento limitado por los resultados BAAB con 783 y la prueba manual (15–20
+FPS de presentación informados por el usuario). `repq-default-d1`: campaña aislada FXAA
+precalentada con vigilancia `rep-full`, sin forzar la opción, 40 intervalos. 46.20 envíos de
+informes frente a 178.82 en `repq-check0`. Las 6,164 publicaciones coincidieron en orden sin
+accesos pendientes observados. Vigilar lectores sin instrumentar.
 
-## Native WWS consumers and bounded reports (base `3078a69`)
+Solo diagnóstico: 9.091 flips RSX/s, mínimo 7.13, media/p95/p99/máximo
+109.99/130.54/140.21/140.21 ms, CPU de hilos 663.65, FIFO total/CPU/enlace 77.34/56.01/29.04,
+envío/espera GPU/NV0039 3.23/19.99/1.49, GPU 20.43 (23.4%), 1,298 dibujos, 129.73 MiB de color
+y 26.04 MiB de profundidad por intervalo. 67 presentaciones, sin muestras de fallos mayores.
+CTest 3/3.
 
-Same isolated FXAA campaign as below. `phase-final` ABBA, 100 intervals
-each, same ELF. A restores both previous settings (`PS3_K3_GFX_LIFTS=263
-PS3RECOMP_VK_BATCH_FEEDBACK=0`); B has no overrides. This measures the
-combined default, not the contribution of any one feature. Report grouping
-was **off**. The independent trials follow. Timing units: ms/interval.
+## Consumidores WWS nativos e informes agrupados (base `3078a69`)
 
-| Mode | Flips/s / low | Mean/p95/p99/max | Interpreter CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws | Submit/fence/NV0039 |
+Misma campaña FXAA aislada. `phase-final` ABBA, 100 intervalos por captura, mismo ELF. A
+restaura `PS3_K3_GFX_LIFTS=263 PS3RECOMP_VK_BATCH_FEEDBACK=0`; B usa los valores
+predeterminados. Se mide el efecto combinado con el agrupamiento de informes **desactivado**.
+
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. | CPU del intérprete | CPU/cola de hilos | FIFO total/CPU/enlace | GPU/ocupación | Dibujos | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 8.350/6.55 | 119.76/141.53/146.73/157.10 | 97.35 | 700.73/57.54 | 96.38/69.80/20.38 | 20.46/24.9% | 1520 | 7.45/26.56/1.66 |
 | B | 8.963/7.03 | 111.57/132.57/137.56/144.29 | 67.00 | 662.17/50.46 | 91.81/68.51/16.27 | 20.48/26.2% | 1523 | 6.35/23.14/1.65 |
 
-Feedback 95.34 and depth 25.69 MiB each, staging 18.70 → 18.73 MiB.
-310 → 329 host presents, no lost samples, major faults or ≥90 ms parks.
-The slowest B interval included a 38.71 ms LightProbes link. These are
-headless RSX flips, not interactive FPS.
+Color 95.34 MiB y profundidad 25.69 MiB en ambos casos, transferencia intermedia 18.70 → 18.73
+MiB. Presentaciones 310 → 329, sin muestras perdidas, fallos mayores ni esperas ≥90 ms. El peor
+intervalo B incluyó un enlace LightProbes de 38.71 ms. Se cuentan flips sin ventana.
 
-`select` 0123443210, 40 each, feedback enabled. Mean times: baseline
-114.86, direct transform stream 115.39, resident mesh 118.84 (despite
-~8 MiB reuse), mask 775 113.01, mask 271 111.66. Leave transform and mesh
-opt-in. `lift-main` order 271/775/263/263/775/271 at 100 each:
+`select` 0123443210, 40 por captura, copias de color activas. Medias: referencia 114.86, flujo
+directo de transformaciones 115.39, malla residente 118.84 pese a reutilizar unos 8 MiB,
+máscara 775 113.01 y máscara 271 111.66. Las transformaciones y mallas quedan opcionales.
+`lift-main`: 271/775/263/263/775/271, 100 por captura.
 
-| Mask | Added vs 263 | Interpreter CPU | Mean/p95/p99/max | Flips/s / low |
+| Máscara | Añadido respecto a 263 | CPU del intérprete | Media/p95/p99/máx. | Flips/s / mínimo |
 | --- | --- | --- | --- | --- |
-| 263 | none | 97.46 | 117.05/137.98/145.45/157.62 | 8.544/6.44 |
+| 263 | ninguno | 97.46 | 117.05/137.98/145.45/157.62 | 8.544/6.44 |
 | 271 | 01031280 | 82.22 | 111.80/131.34/138.10/139.27 | 8.945/7.19 |
 | 775 | 01041100 | 82.19 | 116.05/136.76/144.46/153.73 | 8.617/6.64 |
 
-Kept 775's 165.44 ms runnable delay outlier. `lift-both` ABBA at 100
-each, 271 → 783: interpreter 82.63 → 66.55, worker CPU 693.66 → 665.90,
-mean/p95/p99 113.37/133.20/138.52 → 111.51/128.46/132.09,
-8.821 → 8.968 flips/s. Enable both existing verified native lifts.
-33,792 differential leaf checks across 1,056 entries, including 26
-01031280 and 37 01041100 entries. This is not full image equivalence.
+Se incluyó una demora de planificación atípica de 165.44 ms con 775. `lift-both` ABBA, 100 por
+captura, 271 → 783: intérprete 82.63 → 66.55, CPU de hilos 693.66 → 665.90, media/p95/p99
+113.37/133.20/138.52 → 111.51/128.46/132.09, 8.821 → 8.968 flips/s. Se activaron ambas
+traducciones nativas. Las 33,792 comparaciones diferenciales abarcaron 1,056 entradas,
+incluidas 26 de 01031280 y 37 de 01041100. No demuestran equivalencia de imagen completa.
 
-### Bounded `PS3_K3_REPORT_BATCH=1`
+### Límite de `PS3_K3_REPORT_BATCH=1`
 
-Hold at most eight mapped, aligned, type-1 MAIN geometry reports from
-single 0x41800 packets. Wait for both Vulkan lanes before publication.
-Exclude observed PPU clock slots, unrelated contexts, semaphore, control,
-transfer and drain boundaries. The conservative ZPASS value is unchanged.
-Timestamps are generated at retirement, not at issue. Range selection
-does not rule out other readers. These trials predate the Linux Vulkan
-default change; use `PS3_K3_REPORT_BATCH=0` to reproduce the reference.
+Agrupar como máximo ocho informes MAIN de geometría de tipo 1, mapeados y alineados,
+procedentes de paquetes individuales 0x41800. Esperar a ambas vías Vulkan antes de publicar.
+Excluir los espacios del reloj PPU observados, otros contextos y límites de semáforos, control,
+transferencias y vaciado. Se conserva el valor prudente de ZPASS. Las marcas temporales se
+generan al completar el trabajo y no al emitirlo. Seleccionar rangos no descarta otros
+lectores. Para reproducir la referencia anterior al cambio predeterminado, usar
+`PS3_K3_REPORT_BATCH=0`.
 
-`repq-check0/1`, 40 watched intervals: 7,925 reports each; order varied
-even between independent reference runs. Compare each queued event to
-publication within the same run instead. `repq-order` (263) and
-`repq-final-order` (783), 100 each with the `rep-full` watches: 19,565
-queued of 23,929 reports each, FIFO offsets, types and destinations in
-order, no observed pending overlaps. Median/max latency 61.86/790.66
-and 63.15/1493.94 µs. Earliest observed DMA reads after publication
-72.10 and 57.60 ms. No claim for unobserved memory accesses.
+`repq-check0/1`: 40 intervalos vigilados y 7,925 informes por captura. El orden varió incluso
+entre controles independientes. Comparar cada evento en cola con su publicación en la misma
+ejecución. `repq-order` (263) y `repq-final-order` (783), 100 por captura con `rep-full`:
+19,565 de 23,929 informes en cola, desplazamientos FIFO, tipos y destinos en orden, sin
+superposiciones pendientes observadas. Latencia mediana/máxima 61.86/790.66 y 63.15/1493.94 µs.
+Primeras lecturas DMA observadas tras publicar: 72.10 y 57.60 ms. No cubre accesos sin
+instrumentar.
 
-`repq-long` ABBA and `repq-reverse` BAAB, mask 263, 100 per run, pooled
-400 per mode. Report submits fell from ~219 to ~50 per interval. Two
-major fault samples in reverse-11. `repq-native` BAAB with 783, 100 each.
+`repq-long` ABBA y `repq-reverse` BAAB, máscara 263, 100 por captura y 400 por modo. Los envíos
+bajaron de unos 219 a 50 por intervalo. Dos muestras de fallos mayores en reverse-11.
+`repq-native` BAAB con 783, 100 por captura.
 
-| Mask / batch | Mean/p95/p99/max | Flips/s / low | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU / draws |
+| Máscara / lote | Media/p95/p99/máx. | Flips/s / mínimo | FIFO total/CPU/enlace | Envío/espera GPU/NV0039 | GPU / dibujos |
 | --- | --- | --- | --- | --- | --- |
 | 263 / 0 | 117.28/139.41/145.22/151.35 | 8.527/6.74 | 91.22/67.74/22.55 | 6.22/23.34/1.61 | 20.29/1521 |
 | 263 / 1 | 113.18/137.19/147.39/167.96 | 8.836/6.43 | 79.33/60.45/30.85 | 3.40/18.00/1.55 | 19.33/1519 |
 | 783 / 0 | 113.67/134.84/142.09/143.79 | 8.797/6.99 | 93.05/69.30/17.23 | 6.37/23.43/1.67 | 20.64/1521 |
 | 783 / 1 | 107.57/124.60/129.59/137.07 | 9.296/7.40 | 81.42/61.99/22.88 | 3.42/18.46/1.56 | 19.71/1520 |
 
-Grouping increased link waits in both configurations and hurt 263's
-tail. `rbot` six Botzone smoke captures (60 each; 263/0, 783/0, 783/1,
-then reversed) all reached deployment. Different objectives, positions
-and 944–1761 draws per interval preclude pooling. Worst intervals
-354–822 ms, each with a long unidentified FIFO producer. Four major
-fault samples in run 0 and one in run 2. Investigate those writers.
+El agrupamiento aumentó las esperas de enlace en ambas configuraciones y empeoró los intervalos
+extremos de 263. Las seis capturas `rbot` de Botzone (60 cada una; 263/0, 783/0, 783/1 y orden
+inverso) llegaron al despliegue. Distintos objetivos, posiciones y 944–1761 dibujos por
+intervalo impiden agrupar resultados. Peores intervalos de 354–822 ms, todos con un productor
+FIFO lento sin identificar. Cuatro muestras de fallos mayores en la ejecución 0 y una en la 2.
+Investigar esos escritores.
 
-Clean SDK patch replay, CTest 3/3, FIFO fixture under ASan and six
-Vulkan residency variants including two-lane retirement passed. With
-ASan on the Vulkan TU, LeakSanitizer reported a 128-byte allocation
-in an unloaded module; all six passed with loader and RADV kept loaded.
-This does not explain the earlier interactive allocator abort.
-`phase-grid` (12, verify only) matched 16 Motion Blur and 16 DoF states
-and ≥32 mapped direct scene frames. Preserve CPU publication until the
-remaining producer, reader and aliasing gaps are resolved.
+Pasaron la aplicación limpia de parches, CTest 3/3, el caso FIFO con ASan y seis variantes de
+residencia Vulkan, incluida la finalización en dos vías. Con ASan en la unidad Vulkan,
+LeakSanitizer señaló una asignación de 128 bytes en un módulo descargado. Las seis variantes
+pasaron manteniendo cargados el cargador y RADV. Esto no explica el cierre interactivo
+anterior. `phase-grid` (12, solo verificación) confirmó 16 estados de Motion Blur, 16 de DoF y
+al menos 32 cuadros directos mapeados. Mantener la publicación por CPU mientras falte
+identificar productores, lectores y solapamientos de memoria.
 
-## Vulkan feedback and report inventory (base `8e37a72`)
+## Copias de color de Vulkan e inventario de informes (base `8e37a72`)
 
-Warm isolated FXAA campaign, `--launcher-aa --qa .local/qa --prime
-build/bot-nav/spirv --tmp-hdd1 --cpu`. `fbtrial` screened
-`PS3RECOMP_VK_BATCH_FEEDBACK` in order 012210 at 40 intervals per run.
-Mean ms for 0/1/2 were 114.74/113.62/118.63; mode 2 paid up to 94.66 ms
-aggregate runnable delay. No major fault samples. Retest `fbmain` in
-order 1001 at 100 each after rebuilding with diagnostic hooks inactive.
+Campaña FXAA aislada y precalentada,
+`--launcher-aa --qa .local/qa --prime build/bot-nav/spirv --tmp-hdd1 --cpu`. `fbtrial` probó
+`PS3RECOMP_VK_BATCH_FEEDBACK` en orden 012210, 40 intervalos por ejecución. Medias de 0/1/2:
+114.74/113.62/118.63 ms. El modo 2 acumuló hasta 94.66 ms de espera de planificación. Sin
+fallos mayores muestreados. Se repitió con `fbmain` en orden 1001, 100 por captura, tras
+recompilar sin diagnósticos activos.
 
-| Mode | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws | Submit/fence/NV0039 |
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. | CPU/cola de hilos | FIFO total/CPU/enlace | GPU/ocupación | Dibujos | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0 | 8.491/6.71 | 117.78/139.59/146.28/149.78 | 694.07/49.02 | 95.76/69.56/18.94 | 20.35/25.8% | 1519 | 7.21/26.37/1.72 |
 | 1 | 8.617/6.76 | 116.05/140.29/145.10/149.50 | 686.97/49.51 | 89.97/67.06/22.65 | 20.25/25.5% | 1520 | 6.12/22.77/1.59 |
 | fbdefault-d1 | 8.405/6.81 | 118.98/140.89/145.97/146.83 | 698.38/53.99 | 93.90/70.59/21.82 | 20.37/25.3% | 1520 | 6.33/23.08/1.69 |
 
-Mode 1 records ordered snapshots in the batch. Same 95.34 MiB feedback
-and 25.69 MiB depth readback per interval, 9.00 → 0.85 ms feedback wall,
-359 → 307 timed GPU batches. Some savings moved into link waits; p95
-slightly worse and the default run did not reproduce the mean gain.
-Enabled for the repeatable submission and fence reduction. No lost samples,
-major fault samples or ≥90 ms parks. Eight cold/warm Vulkan scenes matched
-exactly; six residency variants, GCM flip/transform/report tests and CTest
-passed. The earlier interactive tcache abort was detected during queue
-submission from a colour clear; no origin established by headless tests.
+El modo 1 registra instantáneas ordenadas dentro del lote. Mismos 95.34 MiB de color y 25.69
+MiB de profundidad por intervalo, tiempo de copia de color 9.00 → 0.85 ms, lotes GPU
+cronometrados 359 → 307. Parte del ahorro se trasladó a los enlaces. El p95 empeoró ligeramente
+y la ejecución predeterminada no repitió la mejora media. Se activó por reducir de forma
+repetible los envíos y esperas de GPU. Sin pérdidas, fallos mayores muestreados ni esperas ≥90
+ms. Coincidieron ocho escenas Vulkan en frío y en caliente. Pasaron seis variantes de
+residencia, las pruebas GCM de flips, transformaciones e informes y CTest. El fallo interactivo
+anterior de tcache se detectó durante el envío de un borrado de color. Las pruebas sin ventana
+no determinaron el origen.
 
-Diagnostic `rep-watch` (12), `rep-map` (40) and `rep-full` (40):
-`PS3_FTRACE_MEMORY=11614000:11650400 PPU_RWATCH=11614000,0x3c400`
-for the last run, then `python3 profiling/report_edges.py 40 CAPTURE`.
-7,925 type-1 MAIN reports in 440 slots. First observed scalar reads
-(63 publications, LR 64874) were confined to timestamp slots, minimum
-771.62 µs. DMA GETs (5,936 publications, signature 43ce2202) read whole
-16-byte reports, minimum 74.35 ms. These probes cannot exclude direct
-pointers, vector accesses, concurrent writes or earlier consumers.
-`profiling/interp_inventory.py CAPTURE ELF` verifies sampled 16-byte sites
-against the pinned input. `rep-post` ranked 011EC280 first across the
-whole run including boot; this does not establish gameplay CPU share.
+Diagnósticos `rep-watch` (12), `rep-map` (40) y `rep-full` (40). En el último:
+`PS3_FTRACE_MEMORY=11614000:11650400 PPU_RWATCH=11614000,0x3c400`, luego
+`python3 profiling/report_edges.py 40 CAPTURE`. Se registraron 7,925 informes MAIN tipo 1 en
+440 ranuras. Primeras lecturas escalares (63 publicaciones, LR 64874) limitadas a marcas
+temporales, mínimo 771.62 µs. Los GET de DMA (5,936 publicaciones, firma 43ce2202) leyeron
+informes completos de 16 bytes, mínimo 74.35 ms. No se descartan punteros directos, accesos
+vectoriales, escrituras simultáneas ni lectores anteriores.
 
-## SPU interpreter diagnostics (base `0053475`)
+`profiling/interp_inventory.py CAPTURE ELF` contrasta muestras de 16 bytes con la entrada
+fijada. En `rep-post` predominó 011EC280 durante la ejecución completa, incluido el arranque.
+Esto no determina su porcentaje de CPU durante la partida.
 
-`K3_SPU_TRACE_GATE` checks once per interpreter invocation whether any
-diagnostics are active. The dispatch loop can skip the individual checks
-but still counts instructions and tests the execution budget and native
-handoff. A = OFF, B = ON. Isolated warm FXAA campaign, temporary HDD1,
-`build/bot-nav/spirv` seed, CPU sampling, interpreter tracing disabled.
-`tracegate-a1/b2/b3/a4` (40 intervals each) reduced sampled interpreter
-CPU from 110.03 to 90.99 ms/interval and mean time from 117.53 to 114.77 ms.
+## Diagnósticos del intérprete SPU (base `0053475`)
 
-`tracewide-b1/a2/a3/b4` reversed order (100 each). Pooled intervals per
-mode; `tracegate-default` cleared the CMake override. Times in ms.
+`K3_SPU_TRACE_GATE` comprueba una vez por invocación si hay diagnósticos activos. Permite
+omitir comprobaciones individuales manteniendo el conteo de instrucciones, el límite de
+ejecución y el retorno a código nativo. A desactivado, B activado. Campaña FXAA aislada, HDD1
+temporal, caché `build/bot-nav/spirv`, muestreo de CPU y sin trazas del intérprete.
+`tracegate-a1/b2/b3/a4` (40 intervalos por captura): CPU del intérprete 110.03 → 90.99 ms y
+media 117.53 → 114.77 ms.
 
-| Mode | Flips/s / 1% low | Mean/p95/p99/max | Interpreter CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU/busy | Draws/interval | Submit/fence/NV0039 |
+`tracewide-b1/a2/a3/b4` invirtió el orden (100 por captura). Se agruparon los intervalos por
+modo. `tracegate-default` eliminó la opción forzada de CMake.
+
+| Modo | Flips/s / Mínimo del 1 % | Media/p95/p99/máx. | CPU del intérprete | CPU/cola de hilos | FIFO total/CPU/enlace | GPU/ocupación | Dibujos/intervalo | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 8.322/5.91 | 120.16/145.70/160.63/176.57 | 113.80 | 728.53/49.81 | 93.79/68.11/23.48 | 20.11/25.3% | 1521 | 7.29/25.77/1.53 |
 | B | 8.508/6.30 | 117.54/141.82/155.92/161.41 | 94.90 | 692.27/51.29 | 94.96/68.86/19.48 | 20.20/25.7% | 1520 | 7.25/26.28/1.60 |
-| Default | 8.582/6.38 | 116.52/138.89/151.62/156.71 | 94.64 | 682.67/48.43 | 94.52/68.40/18.86 | 20.19/26.0% | 1519 | 7.21/26.34/1.61 |
+| Por defecto | 8.582/6.38 | 116.52/138.89/151.62/156.71 | 94.64 | 682.67/48.43 | 94.52/68.40/18.86 | 20.19/26.0% | 1519 | 7.21/26.34/1.61 |
 
-No lost CPU or trace samples, major fault samples or ≥90 ms FIFO parks
-in the long and default runs. Transfer bytes unavailable. The longest A
-interval included a 29.02 ms Skinning park. Fence and runnable waits rose
-slightly, but interpreter CPU and mean time fell in all four pairs.
-Verified clean SDK patch replay, three handoff configurations including
-trace step caps, 33,792 leaf comparisons across 1,056 entries and CTest 3/3.
+En las pruebas largas y predeterminadas no hubo pérdidas, fallos mayores muestreados ni esperas
+FIFO ≥90 ms. Sin datos de bytes transferidos. El mayor intervalo A incluyó una espera Skinning
+de 29.02 ms. Las esperas de GPU y planificación subieron ligeramente, pero bajaron la CPU del
+intérprete y la media en los cuatro pares. Pasaron la reproducción limpia del SDK, tres
+configuraciones de retorno con límites de pasos, 33,792 comparaciones en 1,056 entradas y CTest
+3/3.
 
-Rejected two independent SIMD byte-move/FI trials before this test.
-PB.Geometry selection CPU fell from 20.22 to 15.43 ms/interval but mean
-time rose in both `pbbytes` (ABBA, 40 each, 117.45 → 120.01 ms; five major
-fault samples in a1) and `pbwide` (BAAB, 100 each, 120.62 → 122.29 ms).
-Kept the additional 99 PB leaf tests. WWS 01039000 (`geo39`, ABBA, 40
-each) barely changed job CPU (6.76 → 6.68 ms) and increased mean time
-from 118.62 to 119.19 ms. Both jobs retain their prior implementations.
+Se descartaron antes dos experimentos SIMD de movimiento de bytes e interpolación FI. La CPU de
+selección de PB.Geometry bajó de 20.22 a 15.43 ms, pero la media subió en `pbbytes` (ABBA, 40
+por captura, 117.45 → 120.01 ms; cinco fallos mayores muestreados en a1) y `pbwide` (BAAB, 100
+por captura, 120.62 → 122.29 ms). Se conservaron las 99 pruebas PB adicionales. WWS 01039000
+(`geo39`, ABBA, 40 por captura) apenas cambió la CPU de la tarea (6.76 → 6.68 ms) y aumentó la
+media de 118.62 a 119.19 ms. Ambas tareas conservaron sus implementaciones.
 
-## WWS 011CC280 SIMD (base `d2cf6a6`)
+## SIMD para WWS 011CC280 (base `d2cf6a6`)
 
-Reuse the geometry byte moves and integer FI interpolation in 011CC280
-(`4376BE02`), keeping 01104A00 and Skinning enabled. The verified lift
-contains 560 variable rotates and 77 FI operations. `-DK3_GFX_CC280=OFF`
-is A; ON is B. Rebuilt between modes, warm isolated FXAA campaign with
-CPU sampling, same populated shader seed, temporary HDD1. The preliminary
-`ccbyte-a1/b2/b3/a4` runs (40 each, 400 calls/run) reduced job CPU
-10.00 → 9.03 ms/frame but not mean/p95/p99: 121.08/141.64/147.93 →
-121.34/143.78/148.52 ms, 8.259 → 8.241 flips/s, low 6.76 → 6.73.
-Retained b2 with 30.16 ms fence waits and 87.03 ms worker queue.
+Se reutilizaron los movimientos de bytes de geometría y la interpolación entera FI en 011CC280
+(`4376BE02`), con 01104A00 y Skinning activos. La traducción verificada contiene 560 rotaciones
+variables y 77 operaciones FI. A: `-DK3_GFX_CC280=OFF`; B: ON. Se recompiló entre modos.
+Campaña FXAA aislada, misma caché precalentada, muestreo de CPU y HDD1 temporal.
+`ccbyte-a1/b2/b3/a4` (40 intervalos y 400 llamadas por prueba) redujo la CPU de la tarea de
+10.00 a 9.03 ms por cuadro, pero no la media/p95/p99: 121.08/141.64/147.93 →
+121.34/143.78/148.52 ms, 8.259 → 8.241 flips/s, mínimo 6.76 → 6.73. Se mantuvo b2 con esperas
+de GPU de 30.16 ms y cola de hilos de 87.03 ms.
 
-`cclong-b1/a2/a3/b4` reversed order, 100 intervals and 1,000 calls/run.
-`cc280-default` cleared the CMake override. Times in ms per interval.
+`cclong-b1/a2/a3/b4` invirtió el orden, 100 intervalos y 1,000 llamadas por prueba.
+`cc280-default` quitó la opción forzada de CMake.
 
-| Mode | Flips/s / low | Mean/p95/p99/max | Job CPU | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws/presents total | Submit/fence/NV0039 |
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. | CPU de la tarea | CPU/cola de hilos | FIFO total/CPU/enlace | GPU ms/ocupación | Dibujos/presentaciones total | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 8.013/5.85 | 124.80/154.07/159.07/178.25 | 11.58 | 757.90/54.01 | 96.49/70.77/25.32 | 20.30/24.5% | 1519/310 | 7.19/25.84/1.58 |
 | B | 8.244/6.18 | 121.30/150.17/159.23/163.97 | 10.07 | 717.20/55.25 | 94.50/68.40/23.69 | 20.17/25.0% | 1520/316 | 7.28/26.02/1.55 |
-| Default | 8.446/6.67 | 118.40/146.27/149.14/149.99 | 10.07 | 706.42/44.36 | 93.30/67.92/22.08 | 20.17/25.6% | 1521/157 | 7.11/25.71/1.53 |
+| Por defecto | 8.446/6.67 | 118.40/146.27/149.14/149.99 | 10.07 | 706.42/44.36 | 93.30/67.92/22.08 | 20.17/25.6% | 1521/157 | 7.11/25.71/1.53 |
 
-Draws are per interval; presents are totals. Matched geometry parks:
-217/236 A, 192/204 B, 100/105 default. The longest A interval included
-a 57.21 ms Skinning park. No dropped traces, major fault samples or
-≥90 ms parks. Transfer bytes unavailable. Job CPU fell in all four
-pairs. Whole-frame gains varied; long-run p99 was essentially flat,
-and worker queue and fence time rose slightly. Enabled for native 5600G
-geometry builds on the strength of the repeatable local reduction.
+Dibujos por intervalo y presentaciones totales. Esperas de geometría identificadas: 217/236 A,
+192/204 B, 100/105 por defecto. El peor intervalo A incluyó 57.21 ms de espera Skinning. Sin
+pérdidas, fallos mayores muestreados ni esperas ≥90 ms. Sin datos de volumen transferido. La
+CPU de la tarea bajó en los cuatro pares. La mejora global varió, el p99 largo apenas cambió y
+aumentaron ligeramente la cola y las esperas de GPU. Se activó en el 5600G por el ahorro local
+repetible.
 
-Regenerated and verified the pre-hook digest. CTest 3/3. The leaf
-differential harness now uses the overrides for both geometry overlays:
-30,624 comparisons across 957 entries, including 33 entries in 011CC280.
-A separate local check matched 1M vectors for FI, ROTQBY, SHLQBY and
-ROTQMBY against the SDK helpers, exercising every low-byte shift input.
-The branching 5CB8 routine remains outside leaf coverage; further work
-there needs state comparisons across its calls and returns.
+Se regeneró y verificó la huella anterior al hook. CTest 3/3. Las pruebas diferenciales aplican
+los cambios a ambos módulos de geometría: 30,624 comparaciones en 957 entradas, 33 de 011CC280.
+Otra prueba confirmó un millón de vectores FI, ROTQBY, SHLQBY y ROTQMBY contra el SDK con todos
+los desplazamientos del byte bajo. La rutina 5CB8 tiene bifurcaciones y queda fuera de las
+pruebas de funciones hoja. Requiere comparar estados en llamadas y retornos.
 
-## Geometry byte moves (base `2d39b49`)
+## Movimiento de bytes en geometría (base `2d39b49`)
 
-With Skinning conversions active, enable the existing geometry SIMD
-helpers for WWS 01104A00 only. Its lift contains 2,310 variable byte
-rotates. `-DK3_GFX_BYTES=OFF` restores the reference under geometry
-tuning. Regenerated the overlay from the verified input, checked the
-pre-hook digest and applied the hook. `tests/test_gfx_lifts.py` applies
-the overrides only to the affected leaves, after the interpreter:
-30,624 comparisons across 957 leaves total. CTest 3/3.
+Con las conversiones Skinning activas, se habilitaron los auxiliares SIMD solo en WWS 01104A00,
+con 2,310 rotaciones variables de bytes. `-DK3_GFX_BYTES=OFF` recupera la referencia. Se
+regeneró el módulo desde la entrada verificada, se comprobó la huella y se aplicó el hook.
+`tests/test_gfx_lifts.py` aplica los cambios solo a las funciones hoja afectadas tras ejecutar
+el intérprete: 30,624 comparaciones en 957 funciones. CTest 3/3.
 
-Warm isolated FXAA campaign, CPU sampling, same populated shader seed.
-`gfxbytes-a1/b2/b3/a4` (40 each): 8.260 → 8.280 flips/s, mean/p95/p99
-121.07/139.22/149.02 → 120.78/143.92/146.44 ms, 1% low 6.71 → 6.83.
-Job CPU dropped from 15.93 to 11.94 ms but p95 rose. Reversed order
-with `gfxlong-b1/a2/a3/b4` (100 each, 400 job calls per run):
+Campaña FXAA aislada, misma caché precalentada y muestreo de CPU. `gfxbytes-a1/b2/b3/a4` (40
+por captura): 8.260 → 8.280 flips/s, media/p95/p99 121.07/139.22/149.02 → 120.78/143.92/146.44
+ms, mínimo 6.71 → 6.83. La CPU de la tarea bajó de 15.93 a 11.94 ms, pero subió el p95.
+`gfxlong-b1/a2/a3/b4` invirtió el orden (100 intervalos y 400 llamadas por ejecución).
 
-| Mode | Flips/s / low | Mean/p95/p99/max ms | Job CPU / matched queue | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws | Submit/fence/NV0039 |
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. ms | CPU de la tarea / cola asociada | CPU/cola de hilos | FIFO total/CPU/enlace | GPU ms/ocupación | Dibujos | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 7.892/5.48 | 126.71/155.29/167.11/183.48 | 18.73/5.34 | 747.87/58.97 | 98.16/71.74/25.48 | 20.22/24.2% | 1520 | 7.21/26.36/1.63 |
 | B | 8.108/6.12 | 123.33/148.89/157.30/168.78 | 13.37/4.55 | 735.23/49.26 | 95.85/70.20/24.42 | 20.08/24.6% | 1520 | 7.15/25.71/1.54 |
 | `gfxbytes-default` (100) | 8.099/5.81 | 123.48/148.99/160.05/172.09 | 13.60/4.61 | 731.83/53.72 | 94.83/69.36/25.40 | 20.07/24.7% | 1521 | 7.12/25.69/1.49 |
 
-Matched geometry parks: 210/223 A, 189/207 B and 100/110 after clearing
-the CMake override. No major fault samples, trace losses or ≥90 ms parks.
-Transfer bytes unavailable. Job CPU fell in all four pairs. Enabled on
-native 5600G geometry builds. The largest control pause affects the
-tail comparison. Do not add gains from separately measured series.
+Esperas identificadas: 210/223 A, 189/207 B y 100/110 sin forzar la opción. Sin fallos mayores
+muestreados, pérdidas ni esperas ≥90 ms. Sin datos de bytes transferidos. La CPU bajó en los
+cuatro pares. Se activó para geometría nativa en el 5600G. La mayor pausa del control afecta la
+comparación de extremos. No sumar mejoras de series independientes.
 
-## Skinning conversions (base `160d992`)
+## Conversiones de Skinning (base `160d992`)
 
-Linux `PS3_K3_SKIN_CONVERT=0` keeps the original SIMD loop. With native
-geometry enabled, 5868 now uses RTZ signed/unsigned conversions and a
-saturating Q31 conversion. No changes to job selection or publication.
-Discarded a separate broadcast specialization: 53F8 improved but 5868
-slowed (roughly 34 → 37 µs). Conversion-only 5868 replay on eight private
-states, 200 timed calls per state, ABBA twice: 34.23 → 28.17 µs. All
-GPR/LS bytes matched. `tests/test_blurs.py k3_wws_skinning` passed 3M
-conversion lane checks and 2,048 full state checks; CTest 3/3.
+En Linux, `PS3_K3_SKIN_CONVERT=0` conserva el bucle SIMD original. Con geometría nativa, 5868
+usa conversiones con y sin signo redondeadas hacia cero y una conversión Q31 con saturación. Se
+mantiene la selección y publicación de tareas. Se descartó una especialización de difusión que
+mejoró 53F8 pero ralentizó 5868 (unos 34 → 37 µs). Solo conversiones en 5868: ocho estados
+privados, 200 llamadas cronometradas por estado y dos series ABBA, 34.23 → 28.17 µs.
+Coincidieron todos los bytes GPR/LS. `tests/test_blurs.py k3_wws_skinning` superó 3 millones de
+conversiones y 2,048 comprobaciones de estado completo. CTest 3/3.
 
-Warm isolated FXAA campaign with CPU samples. `skinq-a1/b2/b3/a4`
-(40 each): 8.306 → 8.400 flips/s, 120.40/140.23/147.31 →
-119.05/138.47/140.54 ms, low 6.79 → 7.12. Skinning CPU 23.15 → 21.79 ms.
-First pair mean was 0.33 ms slower. `skinfull-b1/a2/a3/b4` reversed
-the order with 100 intervals each. Results below include both pairs.
+Campaña FXAA aislada con caché precalentada y muestras de CPU. `skinq-a1/b2/b3/a4` (40 por
+captura): 8.306 → 8.400 flips/s, 120.40/140.23/147.31 → 119.05/138.47/140.54 ms, mínimo 6.79 →
+7.12. CPU de Skinning 23.15 → 21.79 ms. La media del primer par empeoró 0.33 ms.
+`skinfull-b1/a2/a3/b4` invirtió el orden con 100 intervalos por prueba. La tabla incluye ambos
+pares.
 
-| Mode | Flips/s / low | Mean/p95/p99/max ms | Skinning calls / CPU ms per frame | Worker CPU/queue | FIFO wall/CPU/link | GPU ms/busy | Draws | Submit/fence/NV0039 |
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. ms | Skinning llamadas / CPU ms por cuadro | CPU/cola de hilos | FIFO total/CPU/enlace | GPU ms/ocupación | Dibujos | Envío/espera GPU/NV0039 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 8.128/6.02 | 123.04/147.16/161.59/166.57 | 42,517 / 34.60 | 747.55/52.57 | 95.66/69.70/24.26 | 20.26/24.9% | 1521 | 7.17/25.92/1.54 |
 | B | 8.197/6.36 | 122.00/147.97/154.01/159.90 | 42,514 / 32.68 | 727.82/50.13 | 95.58/69.97/23.52 | 20.17/25.0% | 1522 | 7.19/25.80/1.54 |
 | `skin-default` (100) | 8.111/6.41 | 123.29/149.05/155.84/156.00 | 21,260 / 31.92 | 727.65/47.52 | 94.01/68.83/25.69 | 20.04/24.6% | 1519 | 7.04/25.50/1.49 |
 
-Skinning CPU fell in every pair and without the override. The small
-end-to-end difference is less consistent; p95 rose in the long comparison.
-No trace drops, major fault samples or ≥90 ms parks. Transfer bytes
-unavailable. Next examine byte permutations in WWS 01104A00.
+La CPU de Skinning bajó en todos los pares y sin forzar la opción. La diferencia global fue
+menos consistente y subió el p95 largo. Sin pérdidas, fallos mayores muestreados ni esperas ≥90
+ms. Sin volumen de transferencias. Siguiente paso: permutaciones de bytes en WWS 01104A00.
 
-## Geometry queue and wake screening (base `d55e5c4`)
+## Cola y reactivación de geometría (base `d55e5c4`)
 
-`profiling/geometry_dependency.py` now intersects the pre-PB and queued
-windows with measured bodies on the eventual producer and claimant.
-It separates the PUT span from subsequent wake latency. All-worker
-overlap is concurrent worker time, not additional frame time. Reject
-overlapping bodies on one worker rather than double-counting. Uncovered
-time may include uninstrumented work, scheduling or synchronization.
+`profiling/geometry_dependency.py` cruza los tramos previos a PB y en cola con la ejecución
+medida en los hilos productor y receptor. Separa PUT de la latencia de reactivación posterior.
+El tiempo simultáneo de otros hilos no se suma al cuadro. Se rechazan tramos superpuestos en un
+mismo hilo para evitar doble conteo. El tiempo no cubierto puede incluir tareas sin
+instrumentación, planificación o sincronización.
 
-Warm isolated campaign, launcher FXAA, CPU sampling, same cache seed and
-temporary HDD1. A = current defaults; B = one trial. Each short row pools
-80 intervals per mode (40 per capture; p99 is max); `geomlong` pools 200
-per mode. Prefixes below use `-a1/-b2/-b3/-a4` or `-b1/-a2/-a3/-b4`.
+Campaña aislada FXAA, muestreo de CPU, misma caché precalentada y HDD1 temporal. A
+predeterminado, B un cambio. Cada serie breve agrupa 80 intervalos por modo (40 por captura,
+p99 igual al máximo por captura); `geomlong`, 200 por modo. Sufijos `-a1/-b2/-b3/-a4` o
+`-b1/-a2/-a3/-b4`.
 
-| Series / order | Flips/s A → B | Mean/p95/p99 ms A → B | Low A → B | Worker CPU A → B ms | Link A → B ms |
+| Serie / orden | Flips/s A → B | Media/p95/p99 ms A → B | Mínimo A → B | Hilos CPU A → B ms | Enlace A → B ms |
 | --- | --- | --- | --- | --- | --- |
 | wwsmgr ABBA | 8.421 → 8.260 | 118.75/138.41/143.28 → 121.07/138.38/142.02 | 6.98 → 7.04 | 702.35 → 712.92 | 26.19 → 28.19 |
 | geomwake BAAB | 8.024 → 8.128 | 124.62/145.89/150.00 → 123.04/142.45/150.87 | 6.67 → 6.63 | 757.47 → 728.61 | 28.02 → 27.22 |
@@ -503,129 +424,118 @@ per mode. Prefixes below use `-a1/-b2/-b3/-a4` or `-b1/-a2/-a3/-b4`.
 | wws120 ABBA | 8.368 → 8.297 | 119.50/137.74/145.29 → 120.53/138.50/151.38 | 6.88 → 6.61 | 717.39 → 719.58 | 28.16 → 26.57 |
 | fxeb BAAB | 8.419 → 8.277 | 118.77/135.71/144.53 → 120.81/139.17/152.48 | 6.92 → 6.56 | 703.69 → 726.56 | 26.53 → 26.83 |
 
-Removed all four candidates. Zen 3 targeting of `pm_wwsjob`, `01204800`
-and `0117EB00` failed to improve whole frames. The last reduced job CPU
-12.35 → 9.70 ms but lost both pairs, as in the earlier MLAA trial.
-The targeted wake signalled only a matching parked EA after a successful
-geometry PUT. In `geomlong`, wake fell 2.24 → 0.09 ms, but geometry parks
-rose 233 → 264 (214 → 245 matched) and matched queue time rose 5.86 →
-7.09 ms. Maximum 168.29 → 163.20 ms. FIFO wall/CPU 95.25/70.04 →
-95.57/70.09, submit/fence/NV0039 7.13/25.54/1.48 → 7.12/25.61/1.55 ms,
-GPU 20.03/24.3% → 20.02/24.2%, 1521 draws in both. Transfer bytes
-unavailable. In controls, 4.61 of 5.86 queue ms overlapped measured
-claimant work, led by Skinning (1.64) and 01104A00 (1.19). Investigate
-those bodies next rather than treating queue delay as idle time.
+Se retiraron los cuatro candidatos. Especializar `pm_wwsjob`, `01204800` y `0117EB00` para Zen
+3 no mejoró los cuadros completos. El último redujo la CPU de 12.35 a 9.70 ms pero perdió ambos
+pares, igual que en la prueba MLAA. La reactivación selectiva solo señalaba la dirección
+detenida coincidente tras un PUT de geometría exitoso. En `geomlong` la reactivación bajó de
+2.24 a 0.09 ms, pero las esperas de geometría subieron de 233 a 264 (214 → 245 identificadas) y
+la cola asociada de 5.86 a 7.09 ms. Máximo 168.29 → 163.20 ms. FIFO total/CPU 95.25/70.04 →
+95.57/70.09, envío/espera GPU/NV0039 7.13/25.54/1.48 → 7.12/25.61/1.55 ms, GPU 20.03/24.3% →
+20.02/24.2%, 1521 dibujos en ambos. Sin volumen transferido. En los controles, 4.61 de 5.86 ms
+de cola coincidieron con trabajo del receptor, principalmente Skinning (1.64) y 01104A00
+(1.19). Investigar esas tareas antes de considerar la cola tiempo ocioso.
 
-Rebuilt defaults, CTest 3/3. `tests/test_gfx_lifts.py` now includes
-01204800: 30,624 comparisons across 957 leaves against SPU words.
-`wws-recovery` (40): 8.402 flips/s, 119.02/132.64/156.93 ms, low 6.37,
-FIFO wall/CPU/link 90.25/61.97/25.66, CPU/queue 694.90/62.34,
-submit/fence/NV0039 6.82/28.17/1.72 ms, GPU 20.95 ms/23.8%, 1,302 draws.
-No major fault samples, dropped traces or ≥90 ms parks in these series.
+Se recompilaron los valores originales. CTest 3/3. `tests/test_gfx_lifts.py` incluye 01204800:
+30,624 comparaciones de 957 funciones hoja con instrucciones SPU. `wws-recovery` (40): 8.402
+flips/s, 119.02/132.64/156.93 ms, mínimo 6.37, FIFO total/CPU/enlace 90.25/61.97/25.66,
+CPU/cola 694.90/62.34, envío/espera GPU/NV0039 6.82/28.17/1.72 ms, GPU 20.95 ms/23.8%, 1,302
+dibujos. Sin muestras de fallos mayores, pérdidas ni esperas ≥90 ms en estas series.
 
-## PB.Geometry producer (base `09527dc`)
+## Productor PB.Geometry (base `09527dc`)
 
-`python3 profiling/geometry_dependency.py 100 build/captures/pbg-default`
-splits matched link waits at PB selection and descriptor publication.
-Event 31 covers selection to next selection, not pure body time (event 32).
-Require a spanning interval on the enqueue worker; older captures without
-PB timing report unresolved time. The first analysis of `pbg-a1` looked
-for event 32 and was corrected offline. A link's final writer is not
-necessarily responsible for the entire stall.
+`python3 profiling/geometry_dependency.py 100 build/captures/pbg-default` divide las esperas de
+enlace identificadas en la selección PB y la publicación del descriptor. El evento 31 abarca
+hasta la siguiente selección; el 32 mide solo la tarea. Se requiere un intervalo que cubra al
+hilo que encola. Las capturas antiguas sin tiempos PB muestran tiempo sin resolver. El primer
+análisis de `pbg-a1` buscaba el evento 32 y se corrigió sin repetir la ejecución. El escritor
+final no siempre causa toda la espera.
 
-Tested `-DK3_ZEN3_PB=OFF` (A) versus `ON` (B), changing only compiler
-target for the producer, retaining runtime AVX2 helpers and FP contraction
-off. Warm isolated campaign, launcher FXAA, CPU samples, temporary HDD1,
-same shader seed. `pbg-a1/b1/b2/a2` (40 each) gave 8.212 → 8.478 flips/s,
-121.78/137.19/142.33 → 117.95/134.85/146.51 ms mean/p95/p99; low
-7.03 → 6.83. Each p99 was one maximum. Longer BAAB (`pbg-b3/a3/a4/b4`,
-100 each) covered more draws; compare only within the series.
+`-DK3_ZEN3_PB=OFF` (A) frente a `ON` (B), cambiando solo el destino del compilador para el
+productor. Se conservaron los auxiliares AVX2 y la contracción de coma flotante desactivada.
+Campaña aislada FXAA, muestreo de CPU, HDD1 temporal y misma caché precalentada.
+`pbg-a1/b1/b2/a2` (40 por captura): 8.212 → 8.478 flips/s, media/p95/p99 121.78/137.19/142.33 →
+117.95/134.85/146.51 ms, mínimo 7.03 → 6.83. Cada p99 era un máximo. BAAB largo
+(`pbg-b3/a3/a4/b4`, 100 por captura) cubrió más dibujos. Comparar solo dentro de la serie.
 
-| Mode | Flips/s / low | Mean/p95/p99/max ms | FIFO wall/CPU/link | Worker CPU/queue | GPU ms/busy | Draws | Submit/fence/NV0039 | Presents |
+| Modo | Flips/s / mínimo | Media/p95/p99/máx. ms | FIFO total/CPU/enlace | CPU/cola de hilos | GPU ms/ocupación | Dibujos | Envío/espera GPU/NV0039 | Presentaciones |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A | 7.960/6.03 | 125.63/149.87/159.59/166.49 | 96.75/71.06/25.81 | 743.04/51.37 | 20.10/24.3% | 1521 | 7.18/25.73/1.63 | 315 |
 | B | 8.103/6.49 | 123.41/146.65/150.88/157.20 | 95.99/69.58/24.44 | 734.67/56.57 | 20.19/24.7% | 1522 | 7.29/26.12/1.65 | 312 |
-| Default, 100 | 8.169/6.25 | 122.42/151.96/158.22/159.93 | 94.35/68.33/24.64 | 721.91/51.61 | 20.06/24.7% | 1519 | 7.17/25.99/1.62 | 165 |
+| Por defecto, 100 | 8.169/6.25 | 122.42/151.96/158.22/159.93 | 94.35/68.33/24.64 | 721.91/51.61 | 20.06/24.7% | 1519 | 7.17/25.99/1.62 | 165 |
 
-Matched 203/213 A and 196/202 B geometry parks. Producer/queue/final
-body exposure was 10.41/5.63/0.18 → 9.70/5.32/0.15 ms per frame.
-PB selection CPU per complete interval fell from 21.29 to 20.55 ms.
-Worker queue and fence time increased; the faster mean held in all four
-pairs, but tail gains varied. No dropped traces, major fault samples or
-≥90 ms parks. A local differential replay of 1,721 straight-line
-register/LS fragments (32 random states each) matched all GPR and LS
-bytes; this excludes channels, control flow and full-scene visual checks.
-CTest 3/3. Enabled under geometry tuning on native 5600G builds;
-`pbg-default` cleared the CMake override. Next isolate the pre-selection
-delay and queue backlog without changing publication order.
+Se identificaron 203/213 esperas de geometría en A y 196/202 en B. Productor/cola/tarea final
+10.41/5.63/0.18 → 9.70/5.32/0.15 ms por cuadro. CPU de selección PB 21.29 → 20.55 ms por
+intervalo completo. Subieron la cola y la espera de GPU. Mejoraron las cuatro medias pero
+variaron los extremos. Sin pérdidas, muestras de fallos mayores ni esperas ≥90 ms. Coincidieron
+todos los bytes GPR y LS de 1,721 fragmentos lineales con 32 estados aleatorios cada uno. No
+cubre canales, flujo de control ni equivalencia visual completa. CTest 3/3. Se activó en
+geometría nativa del 5600G. `pbg-default` quitó la opción forzada. Aislar la demora previa a la
+selección y la acumulación en cola sin cambiar el orden de publicación.
 
-Interactive measurements count host presentations, including repeats.
-The headless tables instead count **decoded RSX flips** in instrumented,
-headless Vulkan runs on the [test machine](../README.md#test-environment).
-They do not measure X11 presentation latency, monitor refreshes or player input.
-Numbers are individual observations; differences between runs are not error bars.
+Las mediciones interactivas cuentan presentaciones del sistema, incluidas las repetidas. Las
+tablas sin ventana cuentan **flips decodificados de RSX** en Vulkan instrumentado sobre el
+[equipo de pruebas](../README.md#equipo-de-pruebas). No miden latencia de X11, refrescos del
+monitor ni entradas del jugador. Las diferencias entre observaciones individuales no
+representan márgenes de error.
 
-## Interactive campaign and Botzone
+## Campaña interactiva y Botzone
 
-### Windowed campaign, level 6i (`ee5853a`)
+### Campaña en ventana, nivel 6i (`ee5853a`)
 
-Run `PS3_K3_HUD_TRACE=1 ./scripts/native.sh 6i >build/window-6i.log 2>&1`.
-The Ryzen 5 5600G test machine used integrated Vega graphics, RADV,
-1280×720 Vulkan, FXAA, 100% DoF, Zen 3 geometry and post kernels,
-`K3_POST_COMPUTE=ON`, guarded fibers and the no-video view. All 11,104
-shader records hit the disk cache. Start with the first HUD timestamp
-after the player confirms control in the opening campaign. Stop at the
-first presentation at least 60 seconds later. Exclude the interval ending
-at the starting timestamp, which began before the sample.
+Ejecutá `PS3_K3_HUD_TRACE=1 ./scripts/native.sh 6i >build/window-6i.log 2>&1`. Equipo: Ryzen 5
+5600G con Vega integrada, RADV, Vulkan a 1280×720, FXAA, DoF al 100 %, geometría y
+posprocesamiento Zen 3, `K3_POST_COMPUTE=ON`, fibras protegidas y vista sin videos. Los 11,104
+registros de shaders se recuperaron de la caché en disco. La medición empieza en la primera
+marca del panel después de que el jugador confirma el control del personaje y termina en la
+primera presentación al alcanzar 60 segundos. Se excluye el intervalo que terminó en la marca
+inicial porque comenzó antes de la muestra.
 
-| Capture | Intervals | Duration | Presentation FPS | Mean / p95 / p99 (ms) | 1% low | Longest (ms) | Over 250 ms |
+| Captura | Intervalos | Duración | FPS de presentación | Media / p95 / p99 (ms) | Mínimo del 1 % | Máximo (ms) | Más de 250 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `window-6i` | 1,205 | 60.014 s | 20.08 | 49.80 / 100.88 / 108.58 | 5.17 FPS | 1148.15 | 1 |
 
-The interval sum agreed with the monotonic endpoint difference to within
-0.01 ms. The slowest 13 intervals include the stall ending 4.82 seconds
-into the sample. The frame clock recorded 1,146 ms in presentation, with
-0.81 ms of presenter CPU over the HUD gap and no major faults. This
-localizes the delay but does not identify its cause. The earlier 6h
-4.22 s campaign gap did not recur in this window. No unique-frame or
-simulation rate was measured. This run did not cover Botzone.
-See [the profile breakdown](native-renderer.md) for separate paired
-headless comparisons and isolated kernel measurements.
+La suma de intervalos coincidió con la diferencia del reloj monotónico con un error inferior a
+0.01 ms. Los 13 intervalos más lentos incluyen la pausa que terminó a los 4.82 segundos. El
+reloj registró 1,146 ms en presentación, con 0.81 ms de CPU del hilo de presentación y sin
+fallos mayores. Esto localiza la demora sin identificar su causa. La pausa de campaña de 4.22 s
+de 6h no se repitió en este minuto. No se midieron imágenes únicas, pasos de simulación ni
+Botzone. Ver las [comparaciones por perfil](native-renderer.md) para pruebas sin ventana y
+rutinas aisladas.
 
-### Historical samples
+### Muestras históricas
 
-Both historical samples used the same running build (`301824c` with the HUD logging
-added in `1402963`), manual input, no-video disc view, 1280×720 Vulkan
-window, 100% DoF and guarded fibers. Each window started after the player
-confirmed control and ended at the first presentation past 60 seconds.
-The last campaign interval lasted 1.90 s and is included in full.
+Ambas usaron la misma compilación (`301824c` con el registro del panel de `1402963`), control
+manual, vista sin videos, Vulkan en ventana a 1280×720, DoF al 100 % y fibras protegidas. Se
+midió desde la confirmación del control hasta la primera presentación tras 60 segundos. Se
+incluyó completo el último intervalo de campaña de 1.90 s.
 
-| Capture | Intervals | Duration | Presentation FPS | Mean / p95 / p99 (ms) | 1% low | Longest (ms) | Over 250 ms |
+| Captura | Intervalos | Duración | FPS de presentación | Media / p95 / p99 (ms) | Mínimo del 1 % | Máximo (ms) | Más de 250 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `campaign-live` | 704 | 61.004 s | 11.54 | 86.65 / 168.61 / 220.44 | 2.06 FPS | 1902.21 | 4 |
 | `bot-live` | 630 | 60.064 s | 10.49 | 95.34 / 207.43 / 370.29 | 1.66 FPS | 927.11 | 16 |
 
-Run `PS3_K3_HUD_TRACE=1 PS3_K3_GUARD_FIBERS=1 ./scripts/run.sh .local/no-video 2>build/hud.log`.
-The launcher defaults to tracing window presents when stderr is redirected.
-F3 hides the overlay without interrupting the trace. Set `PS3_K3_HUD_TRACE=0`
-to opt out, or `PS3_VERBOSE=1` for per-wait and repeated GCM handler logs.
-Select consecutive `[hud]` intervals during gameplay
-using monotonic `t` in seconds and `ms` since the previous HUD call. Check
-for gaps and DoF changes. Divide the interval count by the summed duration;
-use nearest-rank percentiles and invert the mean of the slowest 1% of
-intervals, rounding the count up (eight for campaign, seven for Botzone).
+Ejecutá
+`PS3_K3_HUD_TRACE=1 PS3_K3_GUARD_FIBERS=1 ./scripts/run.sh .local/no-video 2>build/hud.log`. Al
+redirigir stderr, el lanzador registra las presentaciones por defecto. F3 oculta el panel sin
+cortar la traza. `PS3_K3_HUD_TRACE=0` desactiva el registro y `PS3_VERBOSE=1` añade esperas
+individuales y mensajes repetidos del manejador GCM.
 
-These are host presentation timings, not unique RSX flips or display scanout.
-Logging can add overhead. CPU, GPU and FIFO stage timings were not captured
-in these samples. The earlier approximate 5.5 FPS campaign report and
-15 FPS Botzone peak were not measured under this protocol.
+Seleccioná intervalos consecutivos `[hud]` durante la partida con el tiempo monotónico `t` en
+segundos y `ms` desde la llamada anterior. Verificá huecos y cambios de DoF. Dividí la cantidad
+de intervalos por la duración total en segundos. Usá percentiles por rango más próximo e
+invertí la media en segundos del 1 % más lento, redondeando la cantidad hacia arriba (ocho en
+campaña y siete en Botzone).
 
-## Reproduce a capture
+Son presentaciones del sistema, no flips únicos ni barridos de pantalla. El registro puede
+añadir trabajo. En esas muestras no se midieron etapas CPU, GPU ni FIFO. Los informes
+anteriores de unos 5.5 FPS en campaña y un pico de 15 FPS en Botzone no siguieron este
+protocolo.
 
-Use a separate no-video disc view and a copy of a locally prepared HDD0 that
-reaches the campaign with the expected menu state. A fresh save or a different
-language, prompt or loading time may invalidate the timed route. No save or
-shader cache is distributed.
+## Cómo reproducir una captura
+
+Usá una vista sin videos independiente y una copia de HDD0 que llegue a campaña con los menús
+esperados. Una partida nueva, otro idioma, un aviso o distintos tiempos de carga pueden
+invalidar la ruta. No se distribuyen partidas ni cachés de shaders.
 
 ```sh
 python3 tools/disc_view.py "$DISC" .local/qa/disc
@@ -636,109 +546,103 @@ python3 profiling/campaign.py build/captures/warm --qa .local/qa \
 python3 profiling/campaign_table.py build/captures/cold build/captures/warm
 ```
 
-Use a new capture name each time. The script copies HDD0, creates an isolated
-HDD1 and forces headless Vulkan. `--tmp-hdd1` uses scratch space on `/dev/shm`
-instead of the filesystem. Timed pad input is confined to this QA workflow.
-`--cold` starts empty application and Mesa shader caches and disables
-prewarming. It does not evict the system file cache. For warm comparisons
-use the same populated `--prime` directory, executable settings, scene and
-HDD template. The profiler records the mode, binary identity and trace data.
+Elegí un nombre nuevo para cada captura. El script copia HDD0, crea un HDD1 aislado y fuerza
+Vulkan sin ventana. `--tmp-hdd1` usa `/dev/shm`. Las entradas programadas del mando se limitan
+a estas pruebas. `--cold` inicia vacías las cachés de shaders de la aplicación y Mesa y
+desactiva la precarga, pero no vacía la caché del sistema. En caliente usá el mismo directorio
+`--prime` con datos, configuración, escena y plantilla de disco. Se registran el modo, la
+identidad del binario y la traza.
 
-`--cpu` requests per-thread `perf_event_open` sampling and major page-fault
-addresses. Availability depends on Linux permissions. `K3_SAMPLE_TEXT=1`
-also records executable mappings that acquired present pages. These are
-candidate pages, not proof of execution or disk I/O. Only symbolize a capture
-using its own executable. `profiling/vk_sync.py`, `campaign_brief.py` and
-`worker_window.py` accept the interval count followed by capture directories.
+`--cpu` solicita muestras por hilo mediante `perf_event_open` y direcciones de fallos de página
+mayores. Depende de los permisos de Linux. `K3_SAMPLE_TEXT=1` registra también mapeos
+ejecutables que adquirieron páginas presentes. Son candidatas, no prueba de ejecución ni E/S.
+Resolvé símbolos solo con el ejecutable de la captura. `profiling/vk_sync.py`,
+`campaign_brief.py` y `worker_window.py` reciben el número de intervalos seguido de los
+directorios de captura.
 
-In campaign the first flip after the eighth NV0039 transfer is the start
-marker. Botzone additionally waits for the deployment window below. N+1
-distinct flips give N intervals. The timed harness terminates the process
-after the trace is written; this is not a normal game exit. Reject incomplete
-traces or an unexpected route. Keep stalls in the distribution. At 40 or 100
-intervals, the 1% low describes **one sample**. Start with 40 and repeat
-promising changes at 100 or more.
+En campaña se empieza con el primer flip posterior a la octava transferencia NV0039. Botzone
+también espera el despliegue. N+1 flips distintos producen N intervalos. El sistema de pruebas
+termina el proceso tras escribir la traza; no es una salida normal. Descartá trazas incompletas
+o rutas inesperadas. Conservá las pausas. Con 40 o 100 intervalos, el mínimo del 1 % representa
+**una sola muestra**. Empezá con 40 y repetí los cambios prometedores con 100 o más.
 
-## Offline Botzone and depth packing
+## Botzone sin conexión y empaquetado de profundidad
 
-Run `python3 profiling/campaign.py build/captures/bots --qa .local/qa
---botzone --tmp-hdd1 --cpu -n 100` with the prepared profile. Verify
-`route.ppm` manually: the timed route expects Corinth Highway, Warzone,
-eight Recruit bots and deployment before the 175 s trace window. Button
-acknowledgements alone cannot verify deployment. Spawn and objectives vary.
+Ejecutá
+`python3 profiling/campaign.py build/captures/bots --qa .local/qa --botzone --tmp-hdd1 --cpu -n 100`
+con el perfil preparado. Verificá `route.ppm` a mano: Autopista Corinto, Zona de guerra, ocho
+bots Recluta y despliegue antes de la ventana de traza a los 175 s. Las confirmaciones de
+botones no prueban el despliegue. Varían la aparición y los objetivos.
 
-With `PS3_RSX_VECTOR_Z16=0` versus the AVX2 path (now enabled on supported
-CPUs), depth packing fell from 4.290 to 1.992 ms in Botzone and 7.049 to
-3.764 ms in campaign over 100 intervals each. Botzone mean/p95/p99 went
-from 135.63/161.32/170.14 to 133.60/148.32/152.03 ms, but draws differed
-(1004 vs 1098). A separate 40-interval AVX2 run included a 638.68 ms
-interval. Campaign went from 139.35/166.80/180.95 to 136.70/160.84/165.09 ms.
-The vector conversion matched the scalar reference for 2,068,480 pixels.
+Al comparar `PS3_RSX_VECTOR_Z16=0` con AVX2, ahora activo en CPU compatibles, el empaquetado
+bajó de 4.290 a 1.992 ms en Botzone y de 7.049 a 3.764 ms en campaña (100 intervalos cada uno).
+Botzone pasó de 135.63/161.32/170.14 a 133.60/148.32/152.03 ms, con distintos dibujos (1004
+frente a 1098). Otra prueba AVX2 de 40 intervalos incluyó uno de 638.68 ms. Campaña pasó de
+139.35/166.80/180.95 a 136.70/160.84/165.09 ms. La conversión vectorial coincidió con la
+escalar en 2,068,480 píxeles.
 
-## Full texture checks
+## Verificación completa de texturas
 
-With libxxhash available, the engine uses XXH3-64 for the in-memory full
-texture mutation check. `PS3_RSX_XXH3=0` selects word FNV. The sparse
-check, check frequency, texture spans and upload rules are unchanged.
-Eight Vulkan fixtures matched byte for byte on cold and warm runs.
+Con libxxhash, el motor usa XXH3-64 para detectar cambios en la textura completa en memoria.
+`PS3_RSX_XXH3=0` selecciona FNV por palabras. Se conservan la verificación parcial, la
+frecuencia, los rangos y las reglas de carga. Ocho casos Vulkan coincidieron byte por byte en
+frío y en caliente. Pruebas sin ventana con caché precalentada, 100 intervalos por captura y
+cero eventos perdidos:
 
-Warm headless runs, 100 intervals each, zero dropped trace events:
-
-| Route / hash | MiB checked/frame | Check ms | Mean/p95/p99 ms | RSX flips/s | 1% low | Draws/frame |
+| Ruta / hash | MiB verificados/cuadro | Verificación (ms) | Media/p95/p99 ms | RSX flips/s | Mínimo del 1 % | Dibujos/cuadro |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Campaign FNV | 43.89 | 6.129 | 136.02/162.64/170.37 | 7.352 | 5.79 | 1522.0 |
-| Campaign XXH3 | 43.89 | 3.705 | 134.61/160.97/167.46 | 7.429 | 5.83 | 1520.7 |
+| Campaña FNV | 43.89 | 6.129 | 136.02/162.64/170.37 | 7.352 | 5.79 | 1522.0 |
+| Campaña XXH3 | 43.89 | 3.705 | 134.61/160.97/167.46 | 7.429 | 5.83 | 1520.7 |
 | Botzone XXH3 | 48.37 | 3.969 | 143.63/163.61/167.08 | 6.962 | 5.74 | 1886.6 |
 | Botzone FNV | 41.80 | 5.868 | 128.05/147.49/161.58 | 7.809 | 5.94 | 924.5 |
 
-The Botzone objectives and views differed, so only the check cost per MiB
-is informative here. The first FNV Botzone attempt reached deployment but
-recorded zero flips in the trace window; the table uses its retry.
+En Botzone cambiaron los objetivos y las vistas. Solo resulta comparable el costo por MiB. El
+primer intento FNV llegó al despliegue pero no registró flips. La tabla usa la repetición.
 
-## Mapped depth with Z16 packing enabled
+## Profundidad mapeada con empaquetado Z16
 
-`f9b9c93`, warm campaign, 100 intervals per run with CPU sampling. Test
-whether packing from mapped Vulkan memory saves a staging copy on the
-critical path. `PS3_RSX_MAPPED_DEPTH=0` (A) versus `1` (B); 25.69 MiB
-read and 16.36 MiB packed per interval. All times in ms per interval.
+`f9b9c93`, campaña precalentada, 100 intervalos por ejecución con muestreo de CPU. Se evaluó si
+empaquetar desde memoria Vulkan mapeada ahorraba una copia en la ruta crítica.
+`PS3_RSX_MAPPED_DEPTH=0` (A) frente a `1` (B); 25.69 MiB leídos y 16.36 MiB empaquetados por
+intervalo.
 
-| Capture | Read / pack | Mean / p95 / p99 | Flips/s / 1% low | FIFO CPU / link wait | GPU commands |
+| Captura | Lectura / empaquetado | Media / p95 / p99 | Flips/s / Mínimo del 1 % | FIFO CPU / espera de enlace | Comandos GPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | depth-map-a1 | 6.27 / 3.79 | 136.68 / 159.43 / 174.46 | 7.316 / 5.59 | 72.65 / 32.50 | 20.26 |
 | depth-map-b1 | 3.22 / 4.16 | 145.01 / 198.23 / 220.05 | 6.896 / 4.38 | 73.32 / 34.89 | 20.56 |
 | depth-map-b2 | 2.91 / 3.87 | 136.22 / 161.34 / 175.97 | 7.341 / 5.58 | 70.85 / 34.98 | 19.81 |
 | depth-map-a2 | 6.18 / 3.74 | 136.57 / 161.49 / 169.54 | 7.322 / 5.68 | 72.50 / 32.59 | 20.28 |
 
-All eight Vulkan fixtures matched cold and warm. No lost events or CPU
-samples. Despite faster readback, link waits grew in both comparisons and
-the first mapped run had a worse tail. Leave off. Investigate SPU execution
-instead of assuming the saved copy determines the flip interval.
+Los ocho casos Vulkan coincidieron en frío y en caliente. Sin pérdidas. Aunque la lectura fue
+más rápida, en ambos pares aumentó la espera de enlace y en el primero empeoraron los
+intervalos lentos. Se dejó desactivado. Investigar la ejecución SPU antes de atribuir el
+intervalo a esa copia.
 
-## Interpreter targeting and vector readback
+## Optimización del intérprete y lectura vectorial
 
-Same `f9b9c93` setup as the mapped-depth series, mapped mode off. Each
-series starts with the preceding series' last reference run. All samples
-cover 100 warm campaign intervals with CPU sampling and no lost events.
+Misma configuración `f9b9c93`, sin profundidad mapeada. Cada serie empieza con la última
+referencia anterior. Todas cubren 100 intervalos de campaña precalentada con muestras de CPU y
+sin pérdidas.
 
-First, only `spu_interp.c` changed from SSE4.1 to `-march=znver3` with
-FP contraction off. The differential fixture matched 2,097,152 operand
-pairs and 40,448 instruction pairs, and handoff tests passed. Estimated
-aggregate interpreter CPU increased in both pairs. Removed this build
-experiment; the existing Zen 3 post-processing and geometry flags remain.
+Primero se cambió solo `spu_interp.c` de SSE4.1 a `-march=znver3`, sin contracción de coma
+flotante. Coincidieron 2,097,152 pares de operandos y 40,448 pares de instrucciones. Pasaron
+las pruebas de transferencia de control. La CPU acumulada estimada del intérprete subió en
+ambos pares. Se retiró el experimento manteniendo las opciones Zen 3 de posprocesamiento y
+geometría.
 
-| Capture | Interpreter CPU ms | Mean / p95 / p99 ms | Flips/s / 1% low |
+| Captura | CPU del intérprete ms | Media / p95 / p99 ms | Flips/s / Mínimo del 1 % |
 | --- | ---: | ---: | ---: |
 | depth-map-a2 | 131.06 | 136.57 / 161.49 / 169.54 | 7.322 / 5.68 |
 | zen-interp-b1 | 145.02 | 137.12 / 163.10 / 178.41 | 7.293 / 5.38 |
 | zen-interp-b2 | 146.64 | 136.99 / 163.33 / 167.24 | 7.300 / 5.73 |
 | zen-interp-a2 | 129.65 | 137.09 / 161.94 / 168.13 | 7.295 / 5.63 |
 
-Next, `PS3_RSX_VECTOR_READBACK=1` (B) enables the SDK's AVX2 double-precision
-Z24S8 packing and direct conversion of whole ARGB rows. `0` (A) restores
-scalar Z24S8 and in-place color conversion followed by a copy. Z16 packing
-remained enabled. Each campaign run packed 16.36 MiB per interval.
+`PS3_RSX_VECTOR_READBACK=1` (B) activa el empaquetado Z24S8 AVX2 de doble precisión del SDK y
+la conversión directa de filas ARGB completas. `0` (A) restaura Z24S8 escalar y conversión de
+color en el mismo búfer seguida de copia. Z16 siguió activo. Se empaquetaron 16.36 MiB por
+intervalo en campaña.
 
-| Capture | Pack ms | Mean / p95 / p99 ms | Flips/s / 1% low | FIFO CPU / link wait ms | GPU command ms |
+| Captura | Empaquetado (ms) | Media / p95 / p99 ms | Flips/s / Mínimo del 1 % | FIFO CPU / espera de enlace ms | Comando GPU ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | zen-interp-a2 | 3.812 | 137.09 / 161.94 / 168.13 | 7.295 / 5.63 | 72.76 / 32.96 | 20.16 |
 | vec-rb-b1 | 2.295 | 134.94 / 159.10 / 168.28 | 7.411 / 5.68 | 70.36 / 34.06 | 20.03 |
@@ -746,41 +650,37 @@ remained enabled. Each campaign run packed 16.36 MiB per interval.
 | vec-rb-a2 | 3.829 | 137.87 / 161.14 / 170.64 | 7.253 / 5.80 | 72.45 / 34.75 | 20.07 |
 | vec-rb-default | 2.285 | 136.35 / 162.29 / 166.88 | 7.334 / 5.69 | 67.32 / 38.96 | 19.79 |
 
-Enabled on AVX2 hosts: packing and mean interval improved in both pairs;
-tail changes were mixed. Eight Vulkan scenes matched byte for byte cold
-and warm. CTest `readback` compares both depth formats and color conversion
-across widths 1–1280, including unaligned destinations and tail guards.
+Se activó en equipos AVX2: mejoraron el empaquetado y la media en ambos pares, con resultados
+mixtos en los extremos. Ocho escenas Vulkan coincidieron byte por byte en frío y en caliente.
+CTest `readback` compara ambos formatos de profundidad y la conversión de color para anchos de
+1 a 1280, incluidos destinos desalineados y protecciones al final del búfer.
 
-`vec-rb-bot` verified deployment with the new default in Botzone. 100
-intervals: 6.511 flips/s, 153.58 / 166.94 / 171.71 ms, 5.73 flips/s low,
-1,579.2 draws, 1.394 ms packing 10.33 MiB, 50.93 ms FIFO CPU, 86.39 ms
-link wait and 10.53 ms GPU command time. No matched spawn control; this
-does not establish a Botzone gain. Investigate the 42.11 ms of unattributed
-link waiting before tuning the interpreter further.
+`vec-rb-bot` confirmó el despliegue en Botzone. 100 intervalos: 6.511 flips/s,
+153.58/166.94/171.71 ms, mínimo 5.73, 1,579.2 dibujos, 1.394 ms para empaquetar 10.33 MiB, CPU
+FIFO 50.93 ms, espera de enlace 86.39 ms y comandos GPU 10.53 ms. Sin un control con la misma
+aparición no se deduce una mejora. Investigar los 42.11 ms de espera sin atribuir antes de
+seguir ajustando el intérprete.
 
-## Botzone link attribution and SPU dispatch
+## Atribución de enlaces en Botzone y despacho SPU
 
-On `86187c0`, `bot-pub-watch` added `PPU_WWATCH=11800000`,
-`PPU_WWATCH_LEN=0x300000`, `PPU_WWATCH_MAX=2` and
-`PS3_FTRACE_MEMORY=11800000:11b00000` to the warm 100-interval Botzone
-route with CPU sampling. Run `python3 profiling/fifo_parks.py 100
-build/captures/bot-pub-watch` to correlate non-SPU-tagged waits with
-unique continuation store attempts at the same address from LR `5DE04`.
-95/99 matched, accounting for 14.350 of 15.407 ms/interval. The other
-four addresses were outside the watch range. The median attempt-to-resume
-delay was 1.969 ms (1.797 ms/interval summed). A store attempt does not
-prove commit. This observation does not retroactively assign the untraced
-42.11 ms in `vec-rb-bot`. Leave FIFO scheduling and barriers unchanged.
-The diagnostic run recorded 6.987 flips/s, 143.12/157.10/160.86 ms mean/p95/p99
-and a 5.81 flips/s low. Do not compare its timing with uninstrumented runs.
+En `86187c0`, `bot-pub-watch` añadió `PPU_WWATCH=11800000`, `PPU_WWATCH_LEN=0x300000`,
+`PPU_WWATCH_MAX=2` y `PS3_FTRACE_MEMORY=11800000:11b00000` a la ruta precalentada de Botzone de
+100 intervalos con muestreo de CPU.
+`python3 profiling/fifo_parks.py 100 build/captures/bot-pub-watch` correlaciona esperas sin
+etiqueta SPU con intentos únicos de escritura de continuación en la misma dirección desde LR
+`5DE04`. Coincidieron 95/99, equivalentes a 14.350 de 15.407 ms por intervalo. Las otras cuatro
+direcciones estaban fuera del rango vigilado. Mediana entre intento y reanudación: 1.969 ms
+(suma de 1.797 ms por intervalo). Un intento no prueba que se completara la escritura. Esto no
+atribuye retroactivamente los 42.11 ms de `vec-rb-bot`. Mantener planificación y barreras FIFO.
+Diagnóstico: 6.987 flips/s, 143.12/157.10/160.86 ms y mínimo 5.81. No comparar con pruebas sin
+instrumentación.
 
-The same profile attributed 18.12 aggregate CPU ms/interval to
-`spu_task_launch_check`. Retest `K3_OPT_SPU_DRAIN` in isolation: compile
-`spu_drain.c` and `spu_lockstep.c` at `-O2` (B) versus the empty-build-type
-reference (A). No extra Vulkan batching or memory watch. Same no-video
-campaign, warm shader seed, copied HDD0, tmpfs HDD1, `--cpu -n 100`.
+El mismo perfil atribuyó 18.12 ms de CPU acumulada por intervalo a `spu_task_launch_check`. Se
+probó `K3_OPT_SPU_DRAIN` por separado: `spu_drain.c` y `spu_lockstep.c` con `-O2` (B) frente al
+tipo de compilación vacío (A). Sin lotes Vulkan adicionales ni vigilancia de memoria. Misma
+campaña sin videos, caché precalentada, HDD0 copiado, HDD1 en tmpfs y `--cpu -n 100`.
 
-| Capture | Launch check CPU ms | Mean / p95 / p99 ms | Flips/s / 1% low | FIFO CPU / link ms | GPU commands ms | Draws |
+| Captura | Comprobación de inicio CPU ms | Media / p95 / p99 ms | Flips/s / Mínimo del 1 % | FIFO CPU / enlace (ms) | Comandos GPU ms | Dibujos |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | drain-a1 | 18.45 | 135.18 / 159.55 / 176.29 | 7.398 / 5.44 | 68.91 / 35.69 | 20.09 | 1521.1 |
 | drain-b1 | 11.31 | 132.84 / 154.20 / 163.81 | 7.528 / 6.05 | 69.26 / 32.48 | 19.92 | 1520.7 |
@@ -789,73 +689,70 @@ campaign, warm shader seed, copied HDD0, tmpfs HDD1, `--cpu -n 100`.
 | drain-default | 11.02 | 132.18 / 156.97 / 162.57 | 7.565 / 5.76 | 68.34 / 33.46 | 20.06 | 1519.3 |
 | drain-bot | 10.80 | 142.37 / 164.30 / 174.95 | 7.024 / 5.52 | 58.59 / 64.49 | 13.03 | 1864.8 |
 
-Enable by default: both campaign pairs improved mean and tail latency.
-CPU estimates sum across workers. No lost samples, major faults or FIFO
-parks ≥90 ms in these six captures. CTest passed 3/3 and the SDK handoff
-fixture passed 32 cases at `-O2`. The last two runs used the default after
-clearing the cache override. Botzone verified deployment only; the objective
-differed. Its interpreter still accounted for 231.75 aggregate CPU ms per
-interval. Next, identify the hot interpreted images before lifting more jobs.
+Se activó por defecto al mejorar media y extremos en ambos pares de campaña. La CPU suma los
+hilos. En seis capturas no hubo pérdidas, fallos mayores ni esperas FIFO ≥90 ms. CTest 3/3 y 32
+casos de transferencia de control del SDK con `-O2`. Las últimas dos pruebas usaron el valor
+predeterminado tras quitar la opción de caché. Botzone solo confirmó el despliegue porque
+cambió el objetivo. El intérprete aún consumía 231.75 ms de CPU acumulada por intervalo.
+Identificar las imágenes interpretadas más costosas antes de traducir más tareas.
 
-## Native scene jobs after SPU drain optimization
+## Tareas nativas de escena tras optimizar el vaciado SPU
 
-On `909467f`, `interp-bot-inventory` (100 Botzone intervals,
-`SPU_INTERP_STATS=1`) identified KdTree and WWS 01191700. All 1,402 and
-319 sampled instruction blocks respectively matched the local ELF. These
-are sampled hot pages, not CPU shares. The leaf differential fixture passed
-22,176 comparisons across 693 entries, not a whole-scene equivalence test.
+En `909467f`, `interp-bot-inventory` (100 intervalos de Botzone, `SPU_INTERP_STATS=1`)
+identificó KdTree y WWS 01191700. Los 1,402 y 319 bloques muestreados respectivamente
+coincidieron con el ELF local. Son páginas frecuentes, no cuotas de CPU. Pasaron 22,176
+comparaciones de 693 funciones hoja, sin verificar escenas completas.
 
-Warm isolated campaign with `--prime build/bot-nav/spirv --tmp-hdd1 --cpu`,
-no interpreter stats. `kd-` changed only `PS3_K3_KDTREE` (A=0, B=1);
-`wws16-` changed only `PS3_K3_GFX_LIFTS` (A=263, B=279). Both used
-a1/b1/b2/a2 at 100 intervals each; KdTree also ran b3/a3/a4/b4 at 150
-each. Pool raw intervals per variant, including outliers:
+Campaña aislada con caché precalentada, `--prime build/bot-nav/spirv --tmp-hdd1 --cpu`, sin
+estadísticas del intérprete. `kd-` solo varió `PS3_K3_KDTREE` (A=0, B=1); `wws16-` solo
+`PS3_K3_GFX_LIFTS` (A=263, B=279). Ambas usaron a1/b1/b2/a2 con 100 intervalos por ejecución.
+KdTree añadió b3/a3/a4/b4 con 150. Agrupar intervalos sin filtrar por variante, incluidos los
+atípicos:
 
 ```sh
 python3 profiling/campaign_table.py --pool build/captures/kd-a[1-4]
 python3 profiling/campaign_table.py --pool build/captures/kd-b[1-4]
 ```
 
-Use matched routes and window lengths across variants. The table reports
-per-run stage timings; pooling also reads `frame.ftrace` or its `.zst`
-archive (requires `zstd`). No trace or CPU sample losses or campaign
-FIFO parks ≥90 ms. Transfer byte counts unavailable.
+Igualar rutas y duración de las ventanas. La tabla indica tiempos por etapa y ejecución. La
+agrupación lee también `frame.ftrace` o su archivo `.zst` (requiere `zstd`). Sin pérdidas de
+traza ni CPU ni esperas FIFO ≥90 ms en campaña. Sin datos de volumen transferido.
 
-| Variant | N | Flips/s | Mean / p95 / p99 / max ms | 1% low |
+| Variante | N | Flips/s | Media / p95 / p99 / máx. ms | Mínimo del 1 % |
 | --- | ---: | ---: | ---: | ---: |
 | kd-a | 500 | 7.595 | 131.66 / 158.66 / 169.71 / 176.83 | 5.81 |
 | kd-b | 500 | 7.712 | 129.66 / 154.42 / 170.33 / 199.29 | 5.57 |
 | wws16-a | 200 | 7.540 | 132.63 / 157.22 / 166.14 / 173.09 | 5.85 |
 | wws16-b | 200 | 7.549 | 132.47 / 158.85 / 164.18 / 169.84 | 5.91 |
 
-KdTree improved all four means, with 1,756/1,756 native bodies timed.
-The worst interval (`kd-b4` #59) coincided with 13 major faults including
-RADV mappings and no recorded link wait. `kd-b1` also lost tail performance
-without major faults. In Botzone `kd-bot-b1` then `kd-bot-a1` ran 800 jobs
-each over 100 intervals. Interpreter CPU fell from 233.24 to 161.74 ms per
-interval, plus 24.45 ms native body CPU. Means of 148.42 vs 136.06 ms
-include two reference parks (520 and 365 ms); no sustained gain inferred.
+KdTree mejoró las cuatro medias, con 1,756/1,756 ejecuciones nativas medidas. El peor intervalo
+(`kd-b4` n.º 59) coincidió con 13 fallos mayores, incluidos mapeos RADV, sin espera de enlace
+registrada. En `kd-b1` también empeoraron los extremos sin fallos mayores. En Botzone,
+`kd-bot-b1` y después `kd-bot-a1` ejecutaron 800 tareas cada uno en 100 intervalos. CPU del
+intérprete 233.24 → 161.74 ms por intervalo, más 24.45 ms de CPU nativa. Las medias de 148.42
+frente a 136.06 ms incluyen dos esperas de referencia de 520 y 365 ms. No se deduce una mejora
+sostenida.
 
-WWS 01191700 reduced aggregate interpreter CPU from 130.58 to 110.33 ms
-with roughly one job per interval, but p95 rose in both pairs. Keep both
-jobs opt-in. Investigate `Gfx.Post.Unlock` waits in the slow campaign
-intervals, separately from driver residency.
+WWS 01191700 redujo la CPU acumulada del intérprete de 130.58 a 110.33 ms con aproximadamente
+una tarea por intervalo, pero subió el p95 en ambos pares. En esta fase se mantuvieron ambas
+tareas opcionales. Investigar las esperas de `Gfx.Post.Unlock` en los intervalos lentos de
+campaña por separado de la residencia del controlador.
 
-## Worker cost and wait displacement
+## Costo de los hilos y desplazamiento de esperas
 
-Starting at `0f28c2d`, retest candidates for lower CPU cost even when
-throughput is flat. `host_stalls.py` sums sampled Linux schedstat runtime
-and runnable delay across game threads in the flip window, prorating samples
-at the edges. These are estimates: short-lived tasks can be missed. Neither
-sum is wall time. `campaign_table.py` prints both, or `-` for older reports.
+Desde `0f28c2d` se reevaluaron cambios que reducen CPU incluso sin aumentar el rendimiento
+global. `host_stalls.py` suma el tiempo de ejecución y la demora de planificación de Linux
+schedstat para los hilos del juego entre flips y prorratea los extremos. Puede omitir tareas
+breves. Ninguna suma equivale al tiempo transcurrido. `campaign_table.py` muestra ambos valores
+o `-` en registros antiguos.
 
-Warm isolated campaign, `--qa .local/qa --prime build/bot-nav/spirv
---tmp-hdd1 --cpu -n 150`, capture in tmpfs. Each `eff-` prefix below ran
-a1/b1/b2/a2 except `bundle` (b1/a1/a2/b2). `tree` also ran b3/a3/a4/b4.
-Use `python3 profiling/campaign_table.py --pool build/captures/eff-bundle-a[12]`
-and repeat with `b[12]`. Timing in ms per RSX interval, percentiles pooled.
+Campaña aislada precalentada,
+`--qa .local/qa --prime build/bot-nav/spirv --tmp-hdd1 --cpu -n 150`, captura en tmpfs. Cada
+prefijo `eff-` usó a1/b1/b2/a2 salvo `bundle` (b1/a1/a2/b2). `tree` añadió b3/a3/a4/b4. Ejecutá
+`python3 profiling/campaign_table.py --pool build/captures/eff-bundle-a[12]` y repetí con
+`b[12]`. Percentiles agrupados.
 
-| Prefix | CPU/queue | Unlock | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU / draws | Mean/p95/p99/max | Flips/s / low |
+| Prefijo | CPU/cola | Unlock | FIFO total/CPU/enlace | Envío/espera GPU/NV0039 | GPU / dibujos | Media/p95/p99/máx. | Flips/s / mínimo |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | tree-a | 779.64/47.29 | 31.12 | 90.94/66.99/36.50 | 6.63/24.15/1.45 | 18.47/1425 | 131.38/157.72/174.01/188.51 | 7.611/5.63 |
 | tree-b | 773.69/48.81 | 29.65 | 91.66/67.59/35.20 | 6.70/24.25/1.43 | 18.59/1422 | 130.59/156.50/167.01/185.16 | 7.657/5.73 |
@@ -868,111 +765,89 @@ and repeat with `b[12]`. Timing in ms per RSX interval, percentiles pooled.
 | bundle-a | 814.70/48.05 | 31.39 | 90.93/67.43/38.31 | 6.56/23.68/1.27 | 18.33/1424 | 133.24/161.25/170.06/174.46 | 7.505/5.78 |
 | bundle-b | 777.36/43.77 | 29.29 | 90.57/67.25/36.53 | 6.59/23.63/1.33 | 18.42/1425 | 130.97/161.46/168.38/178.73 | 7.635/5.76 |
 
-- `tree`: enable `PS3_K3_KDTREE` on Linux. CPU fell in three of four
-  current pairs and all four earlier `kd` pairs. Keep b1 in the totals:
-  it used 820.24 ms CPU and lost throughput. `poll` independently tested
-  `PS3_SPU_LOCK_POLL=1` against 0 on the previous defaults; reject it.
-- `up`: enable `PS3_K3_UPSAMPLE_FIXED` on top of KdTree. At 26,850 jobs
-  per run, Upsample CPU fell from 12.09/11.88 to 10.96/10.96. Verified 6,144
-  GPR/LS comparisons including altered selectors, 16 captured states and
-  22,752 WWS leaf comparisons. `wws` tested mask 279 against 263 on top of
-  both defaults. Keep 263: CPU rose in pair 1 and fence waits rose in both.
-- `bundle`: both switches explicitly 0 versus both unset. CPU fell by
-  5.95 and 68.75 ms; the high a2 baseline contributes most of the pooled
-  reduction. Queue, FIFO link and fence waits fell on average. GPU time
-  rose 0.09 ms, NV0039 0.06 ms; no consistent tail gain. No major faults
-  in up, wws or bundle. Tree and poll had 29 and 6 respectively. No lost
-  trace or CPU samples or FIFO parks ≥90 ms. Transfer sizes unavailable.
-- `eff-defaultbot-b1`: verified offline deployment with both defaults, 100
-  intervals at 7.350 flips/s, 136.06/156.74/163.34 ms, 5.50 low, one major
-  fault. No Botzone speedup inferred. Investigate worker variability before
-  enabling other kernels, particularly `01181E80`: reanalysis of `rowbuild`
-  shows higher aggregate CPU in both pairs despite lower body cost.
+- `tree`: activar `PS3_K3_KDTREE` en Linux. La CPU bajó en tres de cuatro pares y en los cuatro anteriores `kd`. Se incluyó b1, que consumió 820.24 ms de CPU y perdió rendimiento. `poll` comparó aparte `PS3_SPU_LOCK_POLL=1` con 0 sobre la configuración previa. Se descartó.
+- `up`: activar `PS3_K3_UPSAMPLE_FIXED` junto con KdTree. Con 26,850 tareas por ejecución, la CPU de Upsample pasó de 12.09/11.88 a 10.96/10.96. Se verificaron 6,144 comparaciones GPR/LS con selectores alterados, 16 estados capturados y 22,752 comparaciones de funciones hoja WWS. `wws` probó 279 frente a 263 sobre ambos cambios. Se mantuvo 263: subió la CPU del primer par y las esperas de GPU de ambos.
+- `bundle`: ambos ajustes a 0 frente a ambos sin definir. La CPU bajó 5.95 y 68.75 ms. La referencia alta de a2 explica gran parte del ahorro agrupado. En promedio bajaron la cola, los enlaces FIFO y las esperas de GPU. Subieron el tiempo GPU 0.09 ms y NV0039 0.06 ms. Sin mejora consistente en los extremos. Sin fallos mayores en up, wws ni bundle; tree y poll tuvieron 29 y 6 respectivamente. Sin pérdidas de traza o CPU ni esperas FIFO ≥90 ms. Sin tamaños de transferencia.
+- `eff-defaultbot-b1`: despliegue sin conexión verificado con ambas opciones predeterminadas, 100 intervalos a 7.350 flips/s, 136.06/156.74/163.34 ms, mínimo 5.50 y un fallo mayor. No se deduce una mejora en Botzone. Investigar la variación entre hilos antes de activar otras rutinas, especialmente `01181E80`: el nuevo análisis de `rowbuild` muestra más CPU acumulada en ambos pares pese al menor costo de la rutina.
 
-## Selected measurements
+## Mediciones seleccionadas
 
-### SPU interpreter handoff, warm caches
+### Transferencia de control del intérprete SPU con cachés precalentadas
 
-The following matched runs used guarded fiber stacks, temporary HDD1,
-`PS3_RSX_VERTEX_BATCH=1`, `PS3RECOMP_VK_REUSE_READBACK=1` and
-`PS3_SPU_IMAGE_CACHE=1`. These were overrides at the time and are now Linux
-defaults. Set each to `0` to restore its reference path. Both
-builds decoded operands on use. Only `K3_SPU_REJOIN_LIMIT` changed.
+Pruebas comparables con pilas de fibras protegidas, HDD1 temporal, `PS3_RSX_VERTEX_BATCH=1`,
+`PS3RECOMP_VK_REUSE_READBACK=1` y `PS3_SPU_IMAGE_CACHE=1`. Eran opciones explícitas y ahora son
+predeterminadas en Linux. El valor `0` recupera cada referencia. Ambas compilaciones
+decodificaron operandos al usarlos. Solo varió `K3_SPU_REJOIN_LIMIT`.
 
-| Metric | `warm-zen-inline` (off) | `warm-zen-bound` (on) |
+| Métrica | `warm-zen-inline` (desactivado) | `warm-zen-bound` (activado) |
 | --- | ---: | ---: |
-| Intervals | 100 | 100 |
+| Intervalos | 100 | 100 |
 | RSX flips/s | 6.843 | 7.052 |
-| Mean / p95 / p99 (ms) | 146.14 / 174.59 / 180.86 | 141.80 / 164.48 / 177.11 |
-| 1% low (flips/s) | 5.39 | 5.52 |
-| FIFO wall / thread CPU (ms) | 103.346 / 76.142 | 106.188 / 78.473 |
-| Guest FIFO link wait (ms) | 39.223 | 31.672 |
-| Vulkan command buffers (ms) | 20.092 | 20.240 |
-| Device-wide GPU busy | 21.6% | 22.7% |
-| Draws per interval | 1,517.2 | 1,521.4 |
-| CPU submit / fence wait (ms) | 7.300 / 26.879 | 7.628 / 27.715 |
-| NV0039 transfers (ms) | 1.386 | 1.428 |
-| Present finish (ms) / host presents (total) | 0.752 / 168 | 0.807 / 175 |
-| Link waits ≥90 / ≥250 / ≥1,000 ms | 0 / 0 / 0 | 0 / 0 / 0 |
-| Lost trace events / CPU samples | 0 / 0 | 0 / 0 |
+| Media / p95 / p99 (ms) | 146.14 / 174.59 / 180.86 | 141.80 / 164.48 / 177.11 |
+| Mínimo del 1 % (flips/s) | 5.39 | 5.52 |
+| FIFO total / CPU del hilo (ms) | 103.346 / 76.142 | 106.188 / 78.473 |
+| Espera de enlace FIFO del juego (ms) | 39.223 | 31.672 |
+| Búferes de comandos Vulkan (ms) | 20.092 | 20.240 |
+| Ocupación global de la GPU | 21.6% | 22.7% |
+| Dibujos por intervalo | 1,517.2 | 1,521.4 |
+| Envío de CPU / espera de GPU (ms) | 7.300 / 26.879 | 7.628 / 27.715 |
+| Transferencias NV0039 (ms) | 1.386 | 1.428 |
+| Fin de presentación (ms) / presentaciones del sistema (total) | 0.752 / 168 | 0.807 / 175 |
+| Esperas de enlace ≥90 / ≥250 / ≥1,000 ms | 0 / 0 / 0 | 0 / 0 / 0 |
+| Eventos de traza / muestras de CPU perdidos | 0 / 0 | 0 / 0 |
 
-The mean improved by 4.34 ms. Aggregate sampled `spu_lookup` CPU fell from
-30.14 to 11.02 ms per interval. FIFO thread CPU increased, so the whole-frame
-gain should not be attributed to a faster FIFO. Geometry link waiting fell
-from 13.22 to 3.59 ms, while the post-processing unlock wait rose from 25.96
-to 28.09 ms.
+La media mejoró 4.34 ms. La CPU acumulada muestreada de `spu_lookup` bajó de 30.14 a 11.02 ms
+por intervalo. La CPU del hilo FIFO aumentó, por lo que no explica la mejora. La espera de
+geometría bajó de 13.22 a 3.59 ms y la de desbloqueo del posprocesamiento subió de 25.96 a
+28.09 ms.
 
-The second capture spent 46.659 ms in texture/feedback processing, moved
-25.69 MiB of depth data per interval and spent 7.111 ms packaging depth for
-guest memory. The fence and transfer stages overlap other work. **Do not add
-these timings.** Vulkan timestamps cover measured command buffers. GPU busy
-comes from device-wide Linux sysfs samples, not shader occupancy.
+La segunda captura dedicó 46.659 ms a texturas y copias de color, movió 25.69 MiB de
+profundidad por intervalo y empleó 7.111 ms en empaquetarla para el juego. Las esperas y
+transferencias se superponen con otras tareas. **No sumar estos tiempos.** Las marcas Vulkan
+cubren los búferes de comandos medidos. La ocupación de GPU procede de sysfs para todo el
+dispositivo, no de los shaders individuales.
 
-### Integration checks before the post-processing experiments
+### Pruebas de integración anteriores a los experimentos de posprocesamiento
 
-| Capture | Intervals | Flips/s | Mean / p95 / p99 (ms) | 1% low | FIFO CPU (ms) | Draws/interval |
+| Captura | Intervalos | Flips/s | Media / p95 / p99 (ms) | Mínimo del 1 % | FIFO CPU (ms) | Dibujos/intervalo |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
 | `warm-visari` | 100 | 6.616 | 151.14 / 177.79 / 188.03 | 5.27 | 96.246 | 1,520.0 |
-| `warm-staging` (+ readback reuse) | 100 | 6.759 | 147.95 / 178.33 / 187.27 | 5.34 | 90.027 | 1,522.6 |
-| `warm-vertices` (+ vertex batching) | 100 | 6.932 | 144.27 / 173.96 / 181.46 | 5.39 | 77.146 | 1,517.9 |
-| `warm-images` (+ SPU image cache) | 100 | 7.031 | 142.23 / 166.35 / 172.69 | 5.67 | 77.942 | 1,520.9 |
-| `warm-integrated-resume` (defaults) | 100 | 7.153 | 139.80 / 162.31 / 176.99 | 5.65 | 76.180 | 1,519.7 |
-| `cold-integrated` (clean export) | 40 | 6.005 | 166.52 / 329.31 / 596.87 | 1.68 | 110.225 | 1,306.3 |
+| `warm-staging` (+ reutilización de lecturas) | 100 | 6.759 | 147.95 / 178.33 / 187.27 | 5.34 | 90.027 | 1,522.6 |
+| `warm-vertices` (+ vértices por lotes) | 100 | 6.932 | 144.27 / 173.96 / 181.46 | 5.39 | 77.146 | 1,517.9 |
+| `warm-images` (+ caché de imágenes SPU) | 100 | 7.031 | 142.23 / 166.35 / 172.69 | 5.67 | 77.942 | 1,520.9 |
+| `warm-integrated-resume` (valores predeterminados) | 100 | 7.153 | 139.80 / 162.31 / 176.99 | 5.65 | 76.180 | 1,519.7 |
+| `cold-integrated` (exportación limpia) | 40 | 6.005 | 166.52 / 329.31 / 596.87 | 1.68 | 110.225 | 1,306.3 |
 
-Reuse reduced depth processing from 10.712 to 6.001 ms. Batching reduced
-vertex preparation from 25.427 to 12.941 ms. The integrated warm run reused
-37.33 MiB of readback storage per interval; this is not a count of bytes
-avoided on the bus. The last two warm rows test the same settings, so their
-difference is not an additional optimization. The shorter cold run checks
-startup and campaign entry only. See [post-processing](post-processing.md)
-for the subsequent experiment.
+La reutilización redujo el procesamiento de profundidad de 10.712 a 6.001 ms. Los lotes
+redujeron la preparación de vértices de 25.427 a 12.941 ms. La ejecución integrada precalentada
+reutilizó 37.33 MiB de almacenamiento de lectura por intervalo. Esto no mide bytes evitados en
+el bus. Las dos últimas filas en caliente usan la misma configuración; la diferencia no es otra
+optimización. La prueba breve en frío solo comprueba el arranque y la entrada en campaña. Ver
+el experimento posterior de [posprocesamiento](post-processing.md).
 
-### Earlier cold-cache comparison
+### Comparación anterior con caché vacía
 
-| Capture | N | Flips/s | Mean / p95 / p99 (ms) | 1% low | Draws/interval |
+| Captura | N | Flips/s | Media / p95 / p99 (ms) | Mínimo del 1 % | Dibujos/intervalo |
 | --- | ---: | ---: | --- | ---: | ---: |
 | `cold-gfx-reference` | 60 | 4.021 | 248.71 / 441.51 / 755.13 | 1.32 | 1,571.8 |
 | `cold-gfx-default` | 60 | 4.415 | 226.52 / 428.16 / 694.60 | 1.44 | 1,569.3 |
 
-This older comparison combined three graphics overlays with depth-of-field
-batching and offsets. It does not isolate one technique and is not the cold
-counterpart of `warm-zen-bound`.
+Se combinaron tres módulos gráficos con el procesamiento por lotes y los desplazamientos de
+profundidad de campo. No se aisló una técnica ni se reprodujo `warm-zen-bound` en frío.
 
-### Short experiments and stalls
+### Experimentos breves y pausas
 
-Two 40-interval runs with the same executable accepted 864 KiB of text
-prefetch advice in the second run and measured 136.99 versus 137.26 ms.
-Neither recorded a major fault in the measured window. That result cannot
-establish that prefetch prevents stalls. Additional MLAA kernels reduced
-sampled MLAA CPU from 19.61 to 12.86 ms, but the interval mean was 138.05 ms.
+Dos ejecuciones de 40 intervalos con el mismo binario dieron 136.99 y 137.26 ms. La segunda
+aceptó una sugerencia de precarga de 864 KiB de código. Ninguna registró fallos mayores durante
+la medición, por lo que no se demostró que la precarga evitara pausas. Otras rutinas MLAA
+redujeron la CPU muestreada de 19.61 a 12.86 ms, pero la media fue de 138.05 ms.
 
-An earlier capture included a 3,691.73 ms interval with a 3,541.75 ms wait on
-a FIFO link. Other traces showed workers blocked in filesystem and page-in
-paths. Moving HDD1 to tmpfs reduced observed blocked file operations without
-improving mean throughput in the matched 100-interval pair (6.171 versus
-6.120 flips/s). Neither a single storage cause nor a universal fix is known.
+Una captura anterior incluyó un intervalo de 3,691.73 ms con 3,541.75 ms de espera de enlace
+FIFO. Otras mostraron hilos bloqueados en el sistema de archivos y la carga de páginas. Mover
+HDD1 a tmpfs redujo las operaciones bloqueadas sin mejorar el promedio del par de 100
+intervalos (6.171 frente a 6.120 flips/s). No se conoce una causa única vinculada al
+almacenamiento ni una solución universal.
 
-Comparisons are meaningful within a matched pair. Changing the interval count
-changes the scene mix: the short route often issues about 1,300 draws per
-interval, compared with about 1,520 in the longer route. A 30 FPS budget is
-33.33 ms and a 60 FPS budget is 16.67 ms. Both remain targets.
+Comparar dentro de pares equivalentes. Cambiar la cantidad de intervalos cambia la mezcla de
+escenas: la ruta breve suele emitir unos 1,300 dibujos por intervalo frente a unos 1,520 en la
+larga. Los objetivos siguen siendo 33.33 ms para 30 FPS y 16.67 ms para 60 FPS.

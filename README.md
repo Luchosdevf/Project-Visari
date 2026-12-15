@@ -1,75 +1,80 @@
 # Project Visari
 
-**Early Proof of Concept · Linux x86-64 · Killzone 3 (BCUS98234, version 1.00)**
+**Prueba de concepto inicial (Early Proof of Concept) · Linux x86-64 · Killzone 3 (BCUS98234, versión 1.00)**
 
-**Windows developers:** see [Windows via WSL2 and WSLg](docs/windows.md)
-for the experimental `visari.cmd` launcher. It builds the Linux executable
-inside WSL. Windows execution has not been verified on a Windows host.
+Project Visari es una recompilación nativa no oficial de *Killzone 3* para PC.
+Usa [ps3recomp](https://github.com/sp00nznet/ps3recomp) para traducir código
+PowerPC y programas SPU seleccionados a código nativo. El entorno de ejecución
+atiende las llamadas al sistema, interpreta las tareas SPU restantes y traduce
+los comandos gráficos de la RSX a Vulkan.
 
-Project Visari is an unofficial native PC recompilation of *Killzone 3*. It uses
-[ps3recomp](https://github.com/sp00nznet/ps3recomp) to translate PowerPC and
-selected SPU programs into native code. A patched runtime handles system calls,
-interprets remaining SPU work and translates RSX commands to Vulkan.
+Ya se llegó al menú principal, al inicio de la campaña y a **Botzone sin conexión**
+en Autopista Corinto (Zona de guerra, ocho bots en dificultad Recluta).
+El perfil experimental **6i** alcanzó **20,08 FPS de presentación** durante un
+minuto de campaña en ventana a 1280×720, con un Ryzen 5 5600G y gráficos
+integrados. El contador puede incluir imágenes repetidas. Consultá los
+[resultados y las limitaciones](#rendimiento-y-limitaciones).
 
-The port has reached the main menu, the opening campaign and offline **Botzone**
-on Corinth Highway (Warzone, eight Recruit bots). These are tested paths, not
-full game coverage. The experimental **6i** profile averaged **20.08
-presentation FPS** in a one-minute windowed campaign sample at 1280×720
-on a Ryzen 5 5600G with integrated graphics. The HUD can count repeated
-frames. See [performance and limitations](#performance-and-limitations).
-Expect long pauses, rendering errors and possible crashes.
-This is a research build, not a stable or playable release.
+El proyecto sigue en fase de investigación. Hay pausas largas, errores gráficos
+y posibles cierres inesperados. Todavía no se ha probado el juego completo.
 
-The repository contains the port, SDK changes, generation tools and tests. You
-need your own matching game files to build and run it. No game executable, assets,
-firmware, keys, translated game code or ready-to-run binary are provided.
+**Necesitás tu propia copia de la versión compatible del juego.** El repositorio
+incluye el port, los cambios del SDK, las herramientas de generación y las pruebas.
+No distribuye el ejecutable ni los recursos del juego, firmware, claves, código
+traducido ni binarios listos para jugar.
 
-## What works today
+**Windows:** el [lanzador experimental para WSL2 y WSLg](docs/windows.md)
+compila y ejecuta la versión de Linux dentro de WSL. Falta verificarlo en un
+equipo con Windows.
 
-- **CPU:** 63,608 PPU functions across 75 C++ translation units, native stack
-  switching for guest fibers, firmware import dispatch and title-specific SPURS queues.
-- **SPU:** 17 of 22 embedded images register through the automatic pipeline.
-  Five more use explicit code boundaries. The WWS manager, streamed overlays and
-  interpreter cooperate through local-store residency, DMA and reservation tracking.
-- **Graphics:** a custom RSX FIFO consumer, Vulkan guest shader translation,
-  persistent caches, texture pooling, batched draws and compute-based R16 conversion.
-  The 1280×720 path publishes big-endian R32F depth data to the SPUs before
-  label release, correcting excessive blur. The Linux launcher selects Vulkan
-  FXAA at 720p. Use `--aa mlaa` to restore the original filter.
-- **Audio:** the runtime implements Cell Audio output through SDL2. Audio
-  synchronization throughout the game has not been verified.
-- **Input:** SDL2 hot-plug, stable controller ports, analog sticks and triggers,
-  and rumble. An Xbox 360 controller has been tested.
-- **Diagnostics:** isolated headless captures, per-stage FIFO and Vulkan timings,
-  SPU workload traces, CPU samples and Linux page-fault correlation.
+## Qué funciona
 
-## Build
+- **CPU:** 63.608 funciones PPU en 75 unidades de compilación C++, cambio de pila
+  nativa entre fibras, resolución de funciones del firmware y colas SPURS adaptadas al juego.
+- **SPU:** el proceso automático registra 17 de las 22 imágenes integradas. Las
+  otras cinco usan límites de código explícitos. El gestor WWS y el intérprete
+  coordinan los módulos cargados en memoria local, las transferencias DMA y las reservas.
+- **Gráficos:** procesamiento propio de la cola FIFO de la RSX, traducción de
+  shaders a Vulkan, cachés persistentes, reutilización de texturas, dibujos por
+  lotes y conversión R16 por cómputo. A 720p, los datos de profundidad R32F en
+  orden de bytes *big-endian* llegan a las SPU antes de liberar las etiquetas.
+  Esto corrige el desenfoque excesivo. Linux usa FXAA por defecto; `--aa mlaa`
+  recupera el filtro original.
+- **Audio:** salida de Cell Audio mediante SDL2. Falta comprobar la sincronización
+  a lo largo del juego.
+- **Mandos:** conexión en caliente, puertos estables, palancas y gatillos
+  analógicos y vibración mediante SDL2. Se probó un mando de Xbox 360.
+- **Diagnóstico:** capturas aisladas sin ventana, tiempos por etapa de FIFO y
+  Vulkan, trazas SPU, muestreo de CPU y correlación con fallos de página en Linux.
 
-The Linux x86-64 build uses Clang/Clang++, LLD, Ninja, CMake,
-Python 3, Git, SDL2, Cairo, pkg-config, X11, Vulkan headers and loader, a Vulkan driver,
-and glslang with its CMake package and `glslangValidator`. On CachyOS/Arch the
-corresponding packages include:
+## Compilación
+
+En Linux x86-64 se necesitan Clang/Clang++, LLD, Ninja, CMake, Python 3, Git,
+SDL2, Cairo, pkg-config, X11, los encabezados y el cargador de Vulkan, un
+controlador Vulkan y glslang con su paquete de CMake y `glslangValidator`.
+En CachyOS o Arch Linux:
 
 ```sh
 sudo pacman -S --needed base-devel git clang lld cmake ninja python \
     sdl2-compat cairo pkgconf libx11 vulkan-headers vulkan-icd-loader glslang
 ```
 
-The test system uses `vulkan-radeon` (RADV). Use the driver for your own GPU.
-Optional: install `xxhash` (libxxhash ≥0.8.0) before configuring to accelerate
-full texture checks. `PS3_RSX_XXH3=0` selects the reference hash.
-The build scripts check tool versions during configuration.
+Instalá el controlador de tu GPU. El equipo de pruebas usa `vulkan-radeon`
+(RADV). Para acelerar la verificación completa de texturas, instalá también
+`xxhash` (libxxhash ≥ 0.8.0) antes de configurar CMake. `PS3_RSX_XXH3=0`
+selecciona el algoritmo de referencia. Los scripts comprueban las versiones
+de las herramientas durante la configuración.
 
-Clone the repository, then set `DISC` to the directory **containing**
-`PS3_GAME`. The generator checks the SHA-256 of your already-readable
-`PS3_GAME/USRDIR/EBOOT.elf` before writing any translations. Runtime also needs
-the disc tree, including `PARAM.SFO` and the complete, joined
-`PS3_GAME/USRDIR/data_ps3.psarc`.
+Asigná a `DISC` la carpeta que **contiene** `PS3_GAME`. Antes de traducir el
+código, el generador comprueba el SHA-256 de `PS3_GAME/USRDIR/EBOOT.elf`,
+que ya debe ser legible. Para ejecutar el juego también necesitás la estructura
+del disco, con `PARAM.SFO` y `PS3_GAME/USRDIR/data_ps3.psarc` completo en un
+solo archivo.
 
 ```sh
 git clone https://github.com/Luchosdevf/Project-Visari.git
 cd Project-Visari
-export DISC="/absolute/path/to/your/disc"
+export DISC="/ruta/absoluta/al/disco"
 python3 tools/prepare_sdk.py
 python3 tools/generate.py "$DISC/PS3_GAME/USRDIR/EBOOT.elf" --jobs 4
 CC=clang CXX=clang++ cmake -S . -B build -G Ninja \
@@ -78,171 +83,168 @@ cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
 ```
 
-The first step fetches a pinned SDK revision. For an offline checkout use
-`python3 tools/prepare_sdk.py --from-git /path/to/ps3recomp` **instead**.
-Both generation steps require fresh output directories. An empty CMake build
-type is intentional: optimization is selected per translation unit.
-See [Building and regeneration](docs/build.md) for the exact input fingerprint,
-non-system Vulkan headers, CPU options and troubleshooting.
+`prepare_sdk.py` descarga una revisión fija del SDK. Para trabajar sin conexión,
+usá en su lugar `python3 tools/prepare_sdk.py --from-git /ruta/a/ps3recomp`.
+Los dos pasos de generación requieren directorios de salida nuevos. El tipo de
+compilación de CMake se deja vacío para elegir la optimización por unidad.
+La [guía de compilación](docs/build.md) detalla la huella del ELF, las rutas de
+Vulkan, las opciones de CPU y la solución de problemas.
 
-## Run
+## Ejecución
 
-The verified campaign route uses a separate disc view without Bink movies.
-Create it once. The view links to the original files and keeps subtitles.
+La ruta de campaña verificada usa una vista del disco sin los videos Bink.
+Creala una sola vez. Usa enlaces a los archivos originales y conserva los subtítulos.
 
 ```sh
 python3 tools/disc_view.py "$DISC" .local/no-video
 ./scripts/run.sh .local/no-video
 ```
 
-Use `./scripts/run.sh "$DISC"` to investigate the full disc path. Cinematics
-can block progress. The launcher defaults to X11, Vulkan, FXAA and the custom
-FIFO. Run `./scripts/run.sh --help` for the legacy FIFO, AA selection and
-SDL2 controller mapping options. Interactive input is manual.
+Para probar el disco completo, ejecutá `./scripts/run.sh "$DISC"`. Las
+cinemáticas pueden impedir el avance. El lanzador usa X11, Vulkan, FXAA y el
+FIFO propio por defecto. `./scripts/run.sh --help` muestra las opciones de
+FIFO, antialiasing y asignación de mandos SDL2. El control es manual.
 
-Saves persist in `.local/hdd0`. The launcher creates a fresh temporary HDD1
-for FIOS on each run to avoid a black screen when reopening stale cache files.
-An explicit `PS3_HDD1_ROOT` is used as supplied and is never cleaned by the launcher.
+Las partidas se guardan en `.local/hdd0` y los shaders en `build/spirv-cache/`.
+Mantené las partidas separadas de las pruebas automatizadas. En cada inicio,
+el lanzador crea un HDD1 temporal para FIOS y evita así la pantalla negra que
+puede aparecer al reutilizar una caché antigua. Si definís `PS3_HDD1_ROOT`,
+el lanzador utiliza esa ruta y no la borra.
 
-Interactive startup shows the number of shader records processed, including
-cache hits, out of the known catalog. Press **Esc** to exit during preparation.
-Use **F3** in the game window to toggle the performance overlay, or launch
-with `PS3_K3_HUD=0` to start with it hidden. The overlay measures Vulkan
-window presentation cadence and frame times, process CPU as a share of all
-logical CPUs, and device-wide GPU busy where Linux exposes it. Repeated
-boot presents can count even when the game has not yet produced a new flip.
-Headless captures and `--precompile-shaders` do not open either interface.
+### Controles y diagnóstico
 
-Press **F4** to compare the depth-of-field gather radius at **100%** (original),
-**50%** and **0%** while keeping the camera still. The overlay shows the
-selection. This diagnostic resets at startup and does not disable motion
-blur, AA, scene upsampling or the rest of the post-processing chain.
-
-The shader cache lives in `build/spirv-cache/`. Keep saves separate from QA.
-
-### Experimental renderer profiles
-
-After creating the no-video view, run `./scripts/native.sh 6i` to try the
-[cumulative renderer and SPU optimizations](docs/native-renderer.md).
-Use `./scripts/native.sh 6h` for the previous FIFO cadence or
-`./scripts/native.sh 0` for the reference path. Without an argument the
-script selects level 5. The standard `run.sh` launcher does not select 6i.
-
-The benchmark build used the Ryzen 5 5600G defaults plus
-`-DK3_POST_COMPUTE=ON` at CMake configuration time. That experimental
-option requires Vulkan and Zen 3 post-processing support. See the
-[build notes](docs/build.md) before enabling CPU-specific options.
-
-## Test environment
-
-This is the development machine, **not a minimum specification**.
-
-| Component | Tested configuration |
+| Tecla | Función |
 | --- | --- |
-| OS | CachyOS Linux x86-64 |
-| CPU | AMD Ryzen 5 5600G, 6 cores / 12 threads (Zen 3) |
-| Memory | 16 GB installed, shared with integrated graphics |
-| GPU | Integrated AMD Radeon Graphics (Cezanne/Vega), PCI `1002:1638` |
-| Graphics stack | Mesa RADV, device reported as `RENOIR`, Vulkan 1.4.363 |
-| Toolchain | Clang/LLD 23.1.5, CMake 4.5.1, Ninja 1.13.2, Python 3.14.10 |
+| **Esc** | Salir durante la preparación de shaders. El indicador cuenta los registros procesados, incluidos los aciertos de caché. |
+| **F3** | Mostrar u ocultar el panel de rendimiento. Usá `PS3_K3_HUD=0` para iniciarlo oculto. |
+| **F4** | Comparar el radio de profundidad de campo (DoF) al 100 % original, 50 % y 0 %. Conviene mantener la cámara quieta. |
 
-## Performance and limitations
+El panel mide los intervalos entre presentaciones Vulkan, el uso de CPU del
+proceso sobre el total de procesadores lógicos y la ocupación global de la GPU
+cuando Linux la informa. Durante el arranque puede contar varias presentaciones
+de una misma imagen. Las pruebas sin ventana y `--precompile-shaders` no abren
+estas interfaces. F4 se restablece al iniciar y conserva el desenfoque de
+movimiento, el antialiasing, el reescalado y los demás efectos.
 
-The [interactive samples](docs/performance.md#interactive-campaign-and-botzone)
-use the Vulkan HUD at 1280×720 and 100% DoF. The 6i run used FXAA and
-manual input. The 1,205 measured intervals include one 1.15 s pause.
-The routes and builds
-differ, so the historical rows are context rather than an A/B test.
+### Perfiles experimentales
 
-| Route | Duration | Presentation FPS | Mean / p95 / p99 (ms) | Longest interval |
+Después de crear la vista sin videos, ejecutá `./scripts/native.sh 6i` para
+probar las [optimizaciones acumulativas de gráficos y SPU](docs/native-renderer.md).
+Usá `./scripts/native.sh 6h` para volver al intervalo anterior de consulta del
+FIFO o `./scripts/native.sh 0` para la ruta de referencia. Sin argumentos,
+`native.sh` selecciona el nivel 5. El lanzador estándar `run.sh` no activa 6i.
+
+Para las mediciones se usaron los valores predeterminados del Ryzen 5 5600G
+y se añadió `-DK3_POST_COMPUTE=ON` al configurar CMake. Esta opción experimental
+requiere Vulkan y posprocesamiento para Zen 3. Consultá las
+[opciones de CPU](docs/build.md#opciones-de-cpu) antes de activarlas.
+
+## Equipo de pruebas
+
+Esta es la máquina de desarrollo. **No representa los requisitos mínimos.**
+
+| Componente | Configuración probada |
+| --- | --- |
+| Sistema operativo | CachyOS Linux x86-64 |
+| CPU | AMD Ryzen 5 5600G, 6 núcleos y 12 hilos (Zen 3) |
+| Memoria | 16 GB instalados, compartidos con los gráficos integrados |
+| GPU | AMD Radeon Graphics integrada (Cezanne/Vega), PCI `1002:1638` |
+| Controlador gráfico | Mesa RADV, dispositivo identificado como `RENOIR`, Vulkan 1.4.363 |
+| Herramientas | Clang/LLD 23.1.5, CMake 4.5.1, Ninja 1.13.2, Python 3.14.10 |
+
+## Rendimiento y limitaciones
+
+Las [pruebas interactivas](docs/performance.md#campaña-interactiva-y-botzone)
+se midieron con el panel Vulkan a 1280×720 y DoF al 100 %. La prueba 6i usó
+FXAA y control manual. Los 1.205 intervalos incluyen una pausa de 1,15 s.
+Los recorridos y las versiones difieren, así que las mediciones anteriores
+sirven de contexto y no permiten calcular una mejora directa.
+
+| Recorrido | Duración | FPS de presentación | Media / p95 / p99 (ms) | Mayor pausa |
 | --- | ---: | ---: | ---: | ---: |
-| Campaign (6i) | 60.01 s | **20.08** | 49.80 / 100.88 / 108.58 | 1.15 s |
-| Campaign (historical) | 61.00 s | 11.54 | 86.65 / 168.61 / 220.44 | 1.90 s |
-| Botzone (historical) | 60.06 s | 10.49 | 95.34 / 207.43 / 370.29 | 0.93 s |
+| Campaña (6i) | 60,01 s | **20,08** | 49,80 / 100,88 / 108,58 | 1,15 s |
+| Campaña (anterior) | 61,00 s | 11,54 | 86,65 / 168,61 / 220,44 | 1,90 s |
+| Botzone (anterior) | 60,06 s | 10,49 | 95,34 / 207,43 / 370,29 | 0,93 s |
 
-### What changed
+### Optimizaciones y resultados
 
-These are separate measurements on the development machine. They
-cover different parts of a frame and cannot be added together.
+Cada fila corresponde a una prueba independiente. Las mejoras afectan a
+distintas partes del procesamiento de un cuadro y no se pueden sumar.
 
-| Change | Measured impact |
+| Cambio | Impacto medido |
 | --- | --- |
-| Batch up to eight geometry reports after GPU completion | Campaign throughput rose from 8.797 to 9.296 RSX flips/s |
-| Vectorize FP16 uploads, stage textures directly and run more SPU jobs natively | Campaign throughput rose from 9.334 to 9.889 RSX flips/s |
-| Fuse vertex index processing in the hybrid renderer | Vertex preparation fell from 11.90 to 8.37 ms per interval |
-| Group arithmetic checks in two Skinning loops (6h) | Captured loops took 13–14% less CPU time per call |
-| Check for FIFO work every 2 ms after boot (6i) | Campaign p95 fell from 110.11 to 107.23 ms in paired headless tests |
+| Agrupar hasta ocho informes de geometría tras finalizar el trabajo de la GPU | De 8,797 a 9,296 flips de RSX por segundo en campaña |
+| Vectorizar la carga FP16, transferir texturas directamente y ejecutar más tareas SPU de forma nativa | De 9,334 a 9,889 flips de RSX por segundo en campaña |
+| Fusionar el procesamiento de índices en el renderizador híbrido | Preparación de vértices de 11,90 a 8,37 ms por intervalo |
+| Agrupar comprobaciones aritméticas en dos bucles de Skinning (6h) | Entre un 13 % y un 14 % menos de tiempo de CPU por llamada |
+| Consultar el FIFO cada 2 ms tras el arranque (6i) | El p95 pasó de 110,11 a 107,23 ms en pruebas comparables sin ventana |
 
-Level 6c also added Vulkan visibility queries for light sources. This
-removed flares on the floor and characters in the tested opening scene.
-Some clothing still appeared darker in a later manual test.
-See [renderer experiments](docs/native-renderer.md) for comparisons,
-fallbacks and remaining visual issues.
+El nivel 6c añadió consultas de visibilidad en Vulkan que eliminaron destellos
+sobre el suelo y los personajes en la escena inicial probada. En una prueba
+manual posterior algunas prendas aún se veían más oscuras. Ver los
+[experimentos del renderizador](docs/native-renderer.md).
 
-### Headless measurements
+### Mediciones sin ventana
 
-These warm-cache captures count **decoded RSX flips**, not displayed FPS.
-The 6i sample covers 240 intervals; the historical samples cover 100 each.
-They are different workloads, not a controlled speedup comparison.
+Estas capturas con caché precalentada cuentan **cambios de búfer decodificados
+por la RSX** (flips), no FPS en pantalla. La muestra 6i incluye 240 intervalos
+y las anteriores, 100 cada una. La carga de trabajo varía entre pruebas.
 
-| Route | RSX flips/s | Mean / p95 / p99 (ms) | FIFO thread CPU (ms/interval) | GPU command buffers (ms/interval) |
+| Recorrido | Flips RSX/s | Media / p95 / p99 (ms) | CPU del hilo FIFO (ms/intervalo) | Comandos GPU (ms/intervalo) |
 | --- | ---: | ---: | ---: | ---: |
-| Campaign (6i, FXAA) | 11.497 | 86.98 / 107.89 / 112.24 | 43.93 | 17.69 |
-| Campaign (historical) | 7.429 | 134.61 / 160.97 / 167.46 | 71.31 | 20.06 |
-| Botzone (historical) | 6.962 | 143.63 / 163.61 / 167.08 | 62.32 | 13.20 |
+| Campaña (6i, FXAA) | 11,497 | 86,98 / 107,89 / 112,24 | 43,93 | 17,69 |
+| Campaña (anterior) | 7,429 | 134,61 / 160,97 / 167,46 | 71,31 | 20,06 |
+| Botzone (anterior) | 6,962 | 143,63 / 163,61 / 167,08 | 62,32 | 13,20 |
 
-CPU and GPU work overlap. Campaign depth packing fell from 7.05 to 3.76 ms
-with AVX2 in one comparison. A separate change reduced full texture checking
-from 6.13 to 3.71 ms for 43.89 MiB per interval. Botzone spawn locations,
-objectives and draw counts vary. See the [measurement log](docs/performance.md)
-and [post-processing analysis](docs/post-processing.md) for reference runs.
+La CPU y la GPU trabajan en paralelo. En campaña, AVX2 redujo el empaquetado
+de profundidad de 7,05 a 3,76 ms. En otra prueba, la verificación de 43,89 MiB
+de texturas por intervalo pasó de 6,13 a 3,71 ms. En Botzone varían los puntos
+de aparición, los objetivos y la cantidad de dibujos. Consultá el
+[registro de mediciones](docs/performance.md) y el [análisis del posprocesamiento](docs/post-processing.md).
 
-### Known limitations
+### Limitaciones conocidas
 
-- CPU time in the command consumer, SPU work, delayed FIFO publication,
-  depth readback and fence waits dominate the current frame budget.
-- Multi-second stalls have occurred. Page faults and blocked filesystem I/O
-  coincide with some stalls; a single cause has not been established.
-- An interactive crash in `malloc` during a fiber transition remains unresolved.
-  Guarded QA stacks are a diagnostic aid.
-- An unresolved indirect PPU call to `0x00C7339C` was logged in a manually
-  closed session. One Botzone run reached deployment but recorded no flips
-  in the measurement window. Neither observation establishes a cause.
-- Full campaign coverage, sustained movement, checkpoint reloads and visual
-  equivalence across scenes have not been established. The no-video route does
-  not validate cinematic playback.
+- Los mayores costos están en el procesamiento de comandos, las tareas SPU,
+  la publicación tardía del FIFO, la lectura de profundidad y las esperas de la GPU.
+- Se registraron pausas de varios segundos. Algunas coincidieron con fallos de
+  página o bloqueos de E/S. No se ha identificado una causa única.
+- Sigue pendiente un cierre en `malloc` al cambiar de fibra. Las pilas con
+  páginas de protección ayudan a diagnosticarlo.
+- Una sesión cerrada manualmente registró una llamada PPU indirecta sin resolver
+  a `0x00C7339C`. Una prueba de Botzone llegó al despliegue sin registrar flips
+  durante la medición. Ninguna observación permite determinar la causa.
+- Falta validar la campaña completa, el movimiento sostenido, la recarga de
+  puntos de control, la equivalencia visual entre escenas y las cinemáticas.
 
-## Roadmap
+## Próximos objetivos
 
-1. Reproduce long stalls and the fiber crash with matching executable symbols.
-2. Move measured hot SPU interpreter loops to native kernels, preserving
-   local-store contents, live registers, floating-point behavior and DMA order.
-3. Reduce work on the actual FIFO dependency path and validate readback changes
-   against reference pixels, guest memory and synchronization.
-4. Improve frame-time consistency toward 33.33 ms, then assess the 16.67 ms target.
-5. Extend interactive validation to sustained movement, camera control, checkpoint
-   reloads and additional scenes on the full disc.
+1. Reproducir las pausas largas y el fallo de las fibras con los símbolos del ejecutable correspondiente.
+2. Traducir los bucles SPU más costosos a código nativo preservando la memoria local, los registros activos, la aritmética de coma flotante y el orden de las transferencias DMA.
+3. Reducir el trabajo que bloquea el FIFO y contrastar los resultados con los píxeles, la memoria y la sincronización de referencia.
+4. Alcanzar **30 FPS sostenidos a 720p** (33,33 ms por cuadro) antes de evaluar los 60 FPS (16,67 ms).
+5. Probar desplazamientos prolongados, control de cámara, recarga de puntos de control y más escenas con el disco completo.
 
-## Repository guide
+## Estructura del repositorio
 
-| Path | Contents |
+| Ruta | Contenido |
 | --- | --- |
-| `src/` | Linux runner, fibers, queues and prewarming |
-| `src/policy/`, `src/hooks/` | Native CPU/compute kernels, registrations and verified lift edits |
-| `sdk/` | Pinned SDK changes, new runtime files and upstream license |
-| `tools/`, `scripts/` | Local source generation, disc view and launcher |
-| `cmake/`, `CMakeLists.txt` | Runtime, policy and executable build rules |
-| `tests/`, `profiling/` | Differential tests and headless measurement tools |
-| `docs/` | [Build](docs/build.md), [architecture](docs/architecture.md), [performance](docs/performance.md) |
-| [`AGENTS.md`](AGENTS.md) | Reproducible profiling, acceptance criteria and publication checks |
+| `src/` | Ejecución en Linux, fibras, colas y precarga |
+| `src/policy/`, `src/hooks/` | Rutinas nativas de CPU y GPU, registros y adaptaciones verificadas |
+| `sdk/` | Cambios sobre la revisión fija del SDK, archivos nuevos y licencia original |
+| `tools/`, `scripts/` | Generación local, vista del disco y lanzadores |
+| `cmake/`, `CMakeLists.txt` | Reglas de compilación del entorno de ejecución, los módulos y el ejecutable |
+| `tests/`, `profiling/` | Pruebas diferenciales y herramientas de medición sin ventana |
+| `docs/` | [Compilación](docs/build.md), [arquitectura](docs/architecture.md) y [rendimiento](docs/performance.md) |
+| [`AGENTS.md`](AGENTS.md) | Mediciones reproducibles, criterios de aceptación y controles de publicación |
 
-## Attribution and independence
+## Créditos e independencia
 
-Project Visari is an independent, unofficial project. It is not affiliated
-with, authorized by, sponsored by or endorsed by Sony Interactive Entertainment,
-Sony or Guerrilla Games. *Killzone* and *Killzone 3* and all associated game
-content and trademarks belong to their respective owners.
+Project Visari es un proyecto independiente y no oficial. No está afiliado a
+Sony Interactive Entertainment, Sony ni Guerrilla Games, ni cuenta con su
+autorización, patrocinio o respaldo. *Killzone*, *Killzone 3*, sus contenidos
+y marcas pertenecen a sus respectivos titulares.
 
-The runtime and boot scaffold are based on ps3recomp, copyright © 2026
-Ned Heller / sp00nznet. See the [upstream MIT license](sdk/LICENSE.ps3recomp)
-and [SDK integration notes](sdk/README.md). That license does not cover the game.
+El entorno de ejecución y la estructura de arranque se basan en ps3recomp,
+copyright © 2026 Ned Heller / sp00nznet. Consultá la
+[licencia MIT original](sdk/LICENSE.ps3recomp) y las [notas de integración del SDK](sdk/README.md).
+Esa licencia no cubre el juego.

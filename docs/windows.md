@@ -1,28 +1,28 @@
-# Windows development with WSL2 and WSLg
+# Desarrollo en Windows con WSL2 y WSLg
 
-This experimental launcher runs the Linux x86-64 build under WSL2. WSLg
-displays the SDL2/X11 window on the Windows desktop. Git Bash alone cannot
-run the ELF. There is no native Windows executable. Bring your own readable
-[BCUS98234 1.00 disc](build.md#local-inputs). Do not share the disc,
-generated code, saves or shader cache with collaborators.
+El lanzador experimental ejecuta la compilación de Linux x86-64 en WSL2.
+WSLg muestra la ventana SDL2/X11 en el escritorio de Windows. Git Bash por
+sí solo no ejecuta el ELF. No hay un ejecutable nativo de Windows. Necesitás
+tu propia copia legible del [disco BCUS98234 1.00](build.md#archivos-locales).
+No compartas el disco, el código generado, las partidas ni la caché de shaders.
 
-## 1. Prepare Windows
+## 1. Preparar Windows
 
-Use an x86-64 Windows machine with current WSL2, WSLg and a Windows graphics
-driver supporting WSL. For a new setup, in an administrator PowerShell:
+Usá Windows x86-64 con WSL2 y WSLg actualizados y un controlador gráfico
+compatible con WSL. Para una instalación nueva, abrí PowerShell como administrador:
 
 ```powershell
 wsl --install -d Ubuntu-24.04
 wsl --update
 ```
 
-Restart if prompted and complete the Ubuntu first-run account setup.
-`wsl -l -v` should show version **2** for the distribution. If you already
-have this distribution, skip installation. Open it with `wsl -d Ubuntu-24.04`.
+Reiniciá si se solicita y configurá la cuenta de Ubuntu. `wsl -l -v` debe
+mostrar la versión **2** de la distribución. Si ya tenés Ubuntu instalado,
+omití la instalación y abrilo con `wsl -d Ubuntu-24.04`.
 
-## 2. Prepare the Linux workspace
+## 2. Preparar el entorno Linux
 
-In the **Ubuntu shell**:
+En la **terminal de Ubuntu**:
 
 ```bash
 sudo apt update
@@ -35,16 +35,16 @@ cd Project-Visari
 vulkaninfo --summary
 ```
 
-Keep the checkout in `~/Project-Visari` on the Linux filesystem. The
-generator uses symlinks, case-sensitive paths and executable permissions.
-The disc can stay on a Windows drive. For VS Code, install the WSL extension
-and open this folder using `code .` from Ubuntu.
+Conservá el repositorio en `~/Project-Visari`, dentro del sistema de archivos
+de Linux. El generador usa enlaces simbólicos, rutas que distinguen mayúsculas
+y permisos de ejecución. El disco puede permanecer en una unidad de Windows.
+Para trabajar con VS Code, instalá la extensión WSL y ejecutá `code .` desde Ubuntu.
 
-## 3. Build and launch from Windows
+## 3. Compilar y ejecutar desde Windows
 
-In a **normal PowerShell** window, copy the launcher from the checkout.
-Replace the example path with the folder **containing** `PS3_GAME`, without
-a trailing backslash. The path may contain spaces.
+En **PowerShell sin privilegios de administrador**, copiá el lanzador y
+reemplazá la ruta del ejemplo por la carpeta que contiene `PS3_GAME`.
+Se admiten espacios. Omití la barra invertida final.
 
 ```powershell
 $homeWSL = (wsl.exe -d Ubuntu-24.04 --exec printenv HOME).Trim().Replace('/', '\')
@@ -54,15 +54,16 @@ Copy-Item "\\wsl.localhost\Ubuntu-24.04$homeWSL\Project-Visari\scripts\visari.cm
 & "$HOME\visari.cmd" run
 ```
 
-`build` prepares the pinned SDK and private translations on first use,
-creates `.local/wsl-disc` without movies, configures Clang/LLD with the
-CPU-specific Zen 3 options off, builds the game and SDK test host, and runs
-CTest. `check` opens a short Vulkan window and checks the swapchain, shader
-draw and resulting pixel. `run` repeats this probe before launching. After
-setup, double-clicking `visari.cmd` also runs the game. The Windows launcher
-uses `Ubuntu-24.04` unless `VISARI_DISTRO` is set.
+- `build` prepara el SDK y las traducciones privadas la primera vez, crea
+  `.local/wsl-disc` sin videos, configura Clang y LLD sin especializaciones
+  Zen 3, compila el juego y el programa de pruebas del SDK y ejecuta CTest.
+- `check` abre una ventana Vulkan breve y comprueba la cadena de presentación,
+  el dibujo con shaders y el píxel resultante.
+- `run` repite esa comprobación antes de iniciar el juego. Una vez configurado,
+  también podés abrir `visari.cmd` con doble clic. La distribución predeterminada
+  es `Ubuntu-24.04`; para cambiarla, definí `VISARI_DISTRO`.
 
-Alternatively, in **Ubuntu** from `~/Project-Visari`, no `.cmd` needed:
+Desde **Ubuntu**, en `~/Project-Visari`, podés prescindir del `.cmd`:
 
 ```bash
 bash scripts/wsl.sh build "/mnt/d/Games/Killzone 3"
@@ -70,33 +71,33 @@ bash scripts/wsl.sh check
 bash scripts/wsl.sh run
 ```
 
-For incremental C/C++ changes run `bash scripts/wsl.sh build` again. Use
-`VISARI_JOBS=1 bash scripts/wsl.sh build` if memory is tight. For hook,
-generator or SDK changes follow [regeneration instructions](build.md#reproducible-inputs).
-If you move the disc, move only `.local/wsl-disc` aside before building
-with the new path. Keep `.local/hdd0` (saves) intact.
+Tras modificar C o C++, repetí `bash scripts/wsl.sh build`. Si falta memoria,
+usá `VISARI_JOBS=1 bash scripts/wsl.sh build`. Para cambios en los hooks, el
+generador o el SDK, seguí los [pasos de regeneración](build.md#generación-reproducible).
+Si movés el disco, apartá solo `.local/wsl-disc` antes de compilar con la ruta
+nueva. Conservá las partidas de `.local/hdd0`.
 
-## Troubleshooting
+## Solución de problemas
 
-- **No window:** check `echo "$DISPLAY"` in Ubuntu. WSLg normally sets this
-  automatically. Update WSL and the Windows GPU driver. Check `vulkaninfo
-  --summary` inside the distribution, not just on Windows. If only a CPU
-  Vulkan device such as llvmpipe is available, rendering can be very slow.
-  WSLg does not guarantee hardware Vulkan. Check the probe's `using device`
-  line. If multiple devices exist, try `PS3RECOMP_VK_DEVICE=1 bash scripts/wsl.sh
-  run` with the index from the probe.
-- **Input:** Windows controllers may not be visible in Linux. With no SDL
-  controller, focus the game window and use Enter for Start, arrows for
-  navigation, Z for Cross and X for Circle. The keyboard fallback does not
-  provide a right stick. F3 toggles the HUD. GPU busy may be unavailable.
-- **Collaborating:** work on a separate feature branch, keep local inputs
-  ignored and follow [AGENTS.md](../AGENTS.md). Do not compare WSL timings
-  directly with the native Linux measurements.
+- **No aparece la ventana:** comprobá `echo "$DISPLAY"` en Ubuntu. WSLg suele
+  configurarlo automáticamente. Actualizá WSL y el controlador gráfico de
+  Windows. Ejecutá `vulkaninfo --summary` dentro de la distribución. Si solo
+  aparece un dispositivo de CPU como llvmpipe, el rendimiento puede ser muy
+  bajo. WSLg no garantiza aceleración Vulkan. Revisá la línea `using device`.
+  Si hay varios dispositivos, probá `PS3RECOMP_VK_DEVICE=1 bash scripts/wsl.sh run`
+  con el índice correspondiente.
+- **Mandos:** Linux puede no detectar los mandos de Windows. Con la ventana
+  activa y sin mando SDL, usá Enter para Start, las flechas para navegar,
+  Z para Cruz y X para Círculo. El teclado no emula la palanca derecha.
+  F3 muestra u oculta el panel. Puede faltar el dato de ocupación de la GPU.
+- **Colaboración:** trabajá en una rama independiente, mantené los archivos
+  privados fuera de Git y seguí [AGENTS.md](../AGENTS.md). No compares
+  directamente los tiempos de WSL con los de Linux nativo.
 
-## Validation boundary
+## Alcance de las pruebas
 
-On CachyOS, a fresh portable build with both Zen 3 options off passed
-`readback` and `text_pages`, the SDL2/Vulkan shader window probe and an
-isolated 40-interval headless campaign capture. That checks the Linux side
-only. Windows command handling, WSLg presentation, audio, controller forwarding
-and performance on a Windows host remain unverified.
+En CachyOS, una compilación portátil nueva sin las dos opciones Zen 3 superó
+`readback`, `text_pages`, la prueba de ventana SDL2/Vulkan con shaders y una
+captura aislada de campaña de 40 intervalos sin ventana. Esto valida únicamente
+la parte de Linux. Falta comprobar los comandos de Windows, la presentación
+con WSLg, el audio, los mandos y el rendimiento en un equipo con Windows.

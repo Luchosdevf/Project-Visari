@@ -1,37 +1,38 @@
-# ps3recomp integration
+# Integración de ps3recomp
 
-Base: [`sp00nznet/ps3recomp` at `a6d76c895f77eb30b90a806c830544e61821b77f`](https://github.com/sp00nznet/ps3recomp/tree/a6d76c895f77eb30b90a806c830544e61821b77f).
-The [MIT notice](LICENSE.ps3recomp) applies to the upstream code, including the
-adapted project scaffold. This repository does not assign a license to game data.
+Base: [`sp00nznet/ps3recomp`, revisión `a6d76c895f77eb30b90a806c830544e61821b77f`](https://github.com/sp00nznet/ps3recomp/tree/a6d76c895f77eb30b90a806c830544e61821b77f).
+La [licencia MIT](LICENSE.ps3recomp) cubre el código original del SDK,
+incluida la estructura adaptada del proyecto. Este repositorio no otorga
+ninguna licencia sobre los datos del juego.
 
-`tools/prepare_sdk.py` fetches the commit into a temporary repository, checks out
-that exact revision, applies the patches with `git apply --index`, copies the
-overlay and regenerates the SPU decoder tables and two compute shader headers.
-The final `.local/ps3recomp/` directory appears only after all steps succeed.
-`--from-git` reads the selected commit, not local uncommitted changes.
+`tools/prepare_sdk.py` descarga esa revisión en un repositorio temporal,
+extrae la versión exacta, aplica los parches con `git apply --index`, copia
+los archivos adicionales y regenera las tablas del decodificador SPU y dos
+encabezados de shaders de cómputo. `.local/ps3recomp/` solo aparece cuando
+todos los pasos terminan correctamente. `--from-git` usa la revisión elegida,
+sin incorporar cambios locales pendientes.
 
-| Input | Responsibility |
+| Archivo o directorio | Función |
 | --- | --- |
-| `patches/runtime.patch` | HLE, guest memory, threading, I/O, controller support and tracing |
-| `patches/spu.patch` | SPURS, interpreter, lifter, DMA, overlays and coherency |
-| `patches/zzz-trace-gate.patch` | Group inactive interpreter diagnostics and test both dispatch paths |
-| `patches/zzzz-report-trace.patch` | Trace MAIN reports, watched scalar loads, RSX copies and guest readback rows; test report layout |
-| `patches/zzzzz-report-batch.patch` | Bounded MAIN report grouping with explicit Vulkan completion |
-| `patches/zzzzzz-fp16-rows.patch` | SSSE3 byte swaps for pitched linear FP16 texture rows |
-| `patches/zzzzzzz-interp-samples.patch` | Timestamped SPU step samples and PPU fiber event IDs |
-| `patches/zzzzzzz-present-rgb.patch` | Optional RGB comparisons on completed Vulkan readbacks |
-| `patches/video.patch` | GCM, RSX command processing, vertex/texture paths and Vulkan |
-| `patches/video_r32f.patch` | Publish scalar depth results to guest memory before label release |
-| `patches/visari-session.patch` | Revisioned font-library initialization, optional disc probes and GCM handler diagnostics |
-| `patches/window-hud.patch` | Window overlay, presentation timing and diagnostic controls |
-| `patches/xxh3.patch` | Optional full-span texture mutation checks with libxxhash |
-| `patches/zz-post-compute.patch` | Optional independent compute queue and shaderInt64 capability for post loops |
-| `patches/tests.patch` | Regression coverage in the SDK's test harnesses |
-| `overlay/` | New headers, compute shader sources and test files absent from the base |
+| `patches/runtime.patch` | HLE, memoria emulada, hilos, E/S, mandos y trazas |
+| `patches/spu.patch` | SPURS, intérprete, traductor, DMA, módulos y coherencia |
+| `patches/zzz-trace-gate.patch` | Agrupación de diagnósticos inactivos y pruebas de las dos rutas de despacho |
+| `patches/zzzz-report-trace.patch` | Trazas de informes MAIN, cargas escalares vigiladas, copias RSX y filas leídas; prueba del formato de informes |
+| `patches/zzzzz-report-batch.patch` | Lotes limitados de informes MAIN con confirmación explícita de Vulkan |
+| `patches/zzzzzz-fp16-rows.patch` | Intercambio de bytes SSSE3 en filas de texturas FP16 lineales con paso entre filas |
+| `patches/zzzzzzz-interp-samples.patch` | Muestras temporales de pasos SPU e identificadores de eventos de fibras PPU |
+| `patches/zzzzzzz-present-rgb.patch` | Comparación RGB opcional tras completar las lecturas de Vulkan |
+| `patches/video.patch` | GCM, procesamiento de comandos RSX, vértices, texturas y Vulkan |
+| `patches/video_r32f.patch` | Publicación de profundidad escalar en memoria emulada antes de liberar las etiquetas |
+| `patches/visari-session.patch` | Inicialización de fuentes según la revisión, sondeos opcionales del disco y diagnóstico de manejadores GCM |
+| `patches/window-hud.patch` | Panel de rendimiento, tiempos de presentación y controles de diagnóstico |
+| `patches/xxh3.patch` | Verificación completa opcional de cambios en texturas con libxxhash |
+| `patches/zz-post-compute.patch` | Cola de cómputo independiente opcional y soporte de shaderInt64 para posprocesamiento |
+| `patches/tests.patch` | Pruebas de regresión del SDK |
+| `overlay/` | Encabezados, fuentes de shaders de cómputo y pruebas ausentes en la versión base |
 
-For maintenance, keep extensions in `overlay/` at their upstream-relative
-paths. Export changes to existing SDK files with a path-scoped
-`git diff --full-index HEAD -- <paths>` in the private checkout. Keep generated
-decoder tables and compiled shader headers out of the patches. Check patch
-application against a fresh base before replacing a local checkout. Never stage
-the entire SDK worktree.
+Mantené las extensiones en `overlay/` con las rutas relativas del SDK original.
+Para exportar cambios en archivos existentes, ejecutá `git diff --full-index HEAD -- <rutas>`
+en la copia privada. Excluí las tablas de decodificación generadas y los
+encabezados de shaders compilados. Comprobá los parches sobre una base limpia
+antes de sustituir la copia local. Nunca agregues a Git todo el árbol del SDK.

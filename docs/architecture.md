@@ -1,95 +1,107 @@
-# Runtime architecture
+# Arquitectura del entorno de ejecución
 
-## From disc to native executable
+## Del disco al ejecutable nativo
 
-The executable contains compiled host functions corresponding to addresses in
-one guest revision. It still loads the user's ELF to populate guest memory.
-The original data, program descriptors, import stubs and virtual addresses
-remain significant after translation.
+Cada función compilada para el equipo corresponde a una dirección de una
+revisión concreta del juego. El port sigue cargando el ELF del usuario para
+inicializar la memoria emulada. Los datos originales, los descriptores de
+programa, los puntos de entrada de las importaciones y las direcciones
+virtuales siguen siendo necesarios después de la traducción.
 
 ```text
-PPU translation + guest memory
-    │  calls, HLE imports and SPURS queue operations
+Traducción PPU y memoria emulada
+    │  Llamadas, importaciones HLE y operaciones de las colas SPURS
     ▼
-WWS manager → resident SPU overlays ⇄ interpreter
-    │  DMA, labels, reservations and command publication
+Gestor WWS → módulos SPU residentes ⇄ intérprete
+    │  DMA, etiquetas, reservas y publicación de comandos
     ▼
-RSX FIFO consumer → draw/texture preparation → Vulkan command buffers
-    │                                            │
-    └──────────── guest-visible results ◀─────────┘
+Consumidor FIFO de la RSX → preparación de dibujos y texturas → Vulkan
+    │                                                           │
+    └──────────────── resultados visibles para el juego ◀────────┘
 ```
 
-### Translation boundaries
+### Alcance de la traducción
 
-The PPU loader identifies 40,477 procedure descriptors and 376 firmware imports.
-The lifter bounds executable code at `0xDFBBD4`, below the read-only data region.
-The resulting function count includes branch targets and mid-function entry
-wrappers. These are not 63,608 independently identified source-level routines.
+El cargador PPU identifica 40.477 descriptores de procedimientos y 376
+importaciones del firmware. El traductor limita el código ejecutable a
+`0xDFBBD4`, antes de la región de datos de solo lectura. Las 63.608 funciones
+incluyen destinos de saltos y puntos de entrada intermedios, por lo que no
+equivalen a 63.608 rutinas independientes del código fuente original.
 
-The automatic SPU inventory reports `complete=false` for this revision.
-Seventeen entries register through `build_spu_workloads.py`. For indices 10–14,
-`tools/policies.py` handles four Havok workloads and Edge Inflate separately.
-It detects functions in bounded executable ranges, preserving distinct local-store
-addresses across gaps. The manager, those five workloads and 44 WWS jobs account
-for 50 policy translation units. Compilation does not imply every overlay is active.
+El inventario automático de SPU indica `complete=false` para esta revisión.
+`build_spu_workloads.py` registra 17 entradas. Para los índices 10 a 14,
+`tools/policies.py` procesa por separado cuatro tareas Havok y Edge Inflate.
+Detecta funciones dentro de rangos ejecutables delimitados y conserva las
+direcciones de memoria local a ambos lados de los huecos. El gestor, esas
+cinco tareas y 44 tareas WWS suman 50 unidades de compilación. Que un módulo
+se compile no implica que esté activo.
 
-`tools/lift_gfx.py` validates eleven job digests. The order defines the
-`PS3_K3_GFX_LIFTS` mask, evaluated in a constructor before `main`. A value of
-`0` uses the interpreter for that set. The Linux default `1855` selects bits
-0, 1, 2, 3, 4, 5, 8, 9 and 10. `1823` omits 010F2180.
-`783` also omits 01191700 and 0104E880.
-`263` restores the earlier set without 01031280 and
-01041100. Signatures and registration data are generated from the local
-image. The dispatcher must recognize the currently resident image, not just
-an address that was valid before a DMA.
+`tools/lift_gfx.py` valida las huellas de once tareas. Su orden define la
+máscara `PS3_K3_GFX_LIFTS`, que un constructor evalúa antes de `main`.
 
-Linux also registers `Gfx.Scene.KdTree` independently of this mask. Set
-`PS3_K3_KDTREE=0` before launch for the interpreted reference. With the Zen 3
-post kernels, `PS3_K3_UPSAMPLE_FIXED=1` selects precomputed permutations only
-after checking all selector bytes. A mismatch uses the dynamic path, as does
-`PS3_K3_UPSAMPLE_FIXED=0`.
+| Valor | Selección |
+| --- | --- |
+| `0` | Ejecuta todo este conjunto con el intérprete. |
+| `1855` | Valor predeterminado de Linux: bits 0, 1, 2, 3, 4, 5, 8, 9 y 10. |
+| `1823` | Omite 010F2180. |
+| `783` | Omite además 01191700 y 0104E880. |
+| `263` | Recupera el conjunto anterior, también sin 01031280 ni 01041100. |
 
-### Maintaining local edits
+Las firmas y los datos de registro se generan a partir de la imagen local.
+El despachador debe reconocer la imagen residente actual. No basta con que
+la dirección fuera válida antes de una transferencia DMA.
 
-`src/hooks/*.hook` stores native adaptations without checking in the underlying
-translation. `tools/generate.py` rejects a mismatched base hash before making
-any edit. An `@@ offset count` line consumes `count` lines at the zero-based
-`offset` in the **original** file; text up to the next marker is inserted there.
-Offsets must be non-overlapping and ordered. For example, `@@ 3 0` inserts after
-the first three lines. Changes to earlier inserts do not shift later coordinates.
+Linux registra `Gfx.Scene.KdTree` por separado. `PS3_K3_KDTREE=0` selecciona
+la referencia interpretada. En el posprocesamiento Zen 3, `PS3_K3_UPSAMPLE_FIXED=1`
+usa permutaciones precalculadas solo tras verificar todos los bytes selectores.
+Si alguno difiere, o con `PS3_K3_UPSAMPLE_FIXED=0`, se usa la ruta dinámica.
 
-The PPU hooks rename five guest fiber implementations, add a guarded FXAA call
-site and trace successful conditional stores. SPU hooks add instrumentation
-and call native kernels at specific loop boundaries. Change implementations
-in `src/policy/` whenever possible. When updating the SDK, review differences
-before changing a hook hash. Regenerate in a new directory and run the
-appropriate differential tests.
+### Mantenimiento de adaptaciones locales
 
-## Runtime invariants
+`src/hooks/*.hook` guarda las adaptaciones nativas sin incluir la traducción
+original en Git. `tools/generate.py` rechaza los archivos cuya huella no coincide.
+Una línea `@@ offset count` consume `count` líneas desde la posición `offset`,
+contada desde cero en el archivo **original**. Allí se inserta el texto hasta
+el marcador siguiente. Los rangos deben estar ordenados y no superponerse.
+Por ejemplo, `@@ 3 0` inserta texto después de las tres primeras líneas sin
+desplazar las coordenadas de los cambios posteriores.
 
-- `src/ppu_fibers.cpp` preserves the guest stack, native call frames and
-  dispatch state across fiber switches. `src/spurs_queue.cpp` adapts queue
-  initialization and signaling to the title's data layout.
-- Native SPU loops operate on private local stores. Watchpoints, probes and
-  incompatible policy state select the original path. A valid fast path must
-  preserve all live registers, local-store bytes, control flow and FP behavior.
-- The interpreter decodes operands in the selected handler. A per-image upper
-  bound excludes impossible handoffs. Channel and service operations capable
-  of changing residency refresh the bound. It is not a positive cache of LS
-  instructions or addresses.
-- The custom FIFO consumer retains command order, GET, labels, references,
-  transfers and real fences. A jump to its own address can be waiting for a
-  producer. `GCM_FIFO_PARK_RESYNC=0` preserves that wait: skipping one lost a
-  semaphore release on a cinematic path. Use `--fifo legacy` for comparison.
-- The Vulkan backend uses two in-flight lanes and batches up to 32 commands
-  where synchronization permits. Feedback, guest-visible depth and reports
-  still require ordered completion. Compute and pooling reduce conversion
-  and allocation work without removing those dependencies.
+Los hooks PPU renombran cinco implementaciones de fibras, añaden una llamada
+condicional a FXAA y registran escrituras condicionales exitosas. Los hooks SPU
+añaden instrumentación y llaman a rutinas nativas en puntos concretos de los
+bucles. Siempre que sea posible, modificá `src/policy/`. Al actualizar el SDK,
+revisá las diferencias antes de cambiar la huella de un hook. Regenerá en un
+directorio nuevo y ejecutá las pruebas diferenciales correspondientes.
 
-## Boundaries of the proof of concept
+## Condiciones que deben preservarse
 
-The frame clock, HLE and interpreter remain active during gameplay. Whole-scene
-GPU residency is experimental: retaining the image on the GPU still duplicated
-CPU composition and required DMA in the tested path. A faster individual kernel
-can move waiting to another producer. This is why the project checks both
-local equivalence and complete frame intervals before promoting an experiment.
+- `src/ppu_fibers.cpp` conserva la pila emulada, los marcos de llamada nativos
+  y el estado de despacho al cambiar de fibra. `src/spurs_queue.cpp` adapta
+  la inicialización y las señales de las colas a las estructuras del juego.
+- Los bucles SPU nativos usan memoria local privada. Los puntos de vigilancia,
+  las sondas o un estado incompatible activan la ruta original. La ruta rápida
+  debe conservar registros activos, bytes locales, flujo de control y aritmética
+  de coma flotante.
+- El intérprete decodifica los operandos en el manejador seleccionado. Un límite
+  superior por imagen descarta transferencias de control imposibles. Las
+  operaciones de canal y servicio que pueden cambiar la imagen residente
+  actualizan el límite. Este no almacena instrucciones ni direcciones válidas.
+- El consumidor FIFO mantiene el orden de comandos, GET, etiquetas, referencias,
+  transferencias y barreras reales. Un salto a su propia dirección puede estar
+  esperando a un productor. `GCM_FIFO_PARK_RESYNC=0` conserva esa espera.
+  Al omitirla se perdió la liberación de un semáforo durante una cinemática.
+  Usá `--fifo legacy` para comparar.
+- Vulkan mantiene dos vías de trabajo en curso y agrupa hasta 32 comandos
+  cuando la sincronización lo permite. Las copias de color, los datos de
+  profundidad y los informes deben completarse en orden. El cómputo y la
+  reutilización de recursos reducen conversiones y asignaciones sin eliminar
+  esas dependencias.
+
+## Límites de la prueba de concepto
+
+El reloj de cuadros, la emulación de alto nivel (HLE) y el intérprete siguen
+activos durante la partida. Mantener toda la escena en la GPU aún es experimental:
+en las pruebas se duplicó la composición en CPU y siguieron siendo necesarias
+las transferencias DMA. Acelerar una rutina puede trasladar la espera a otro
+productor. Por eso se comprueban tanto la equivalencia local como los tiempos
+de cuadro completos antes de adoptar una optimización.
