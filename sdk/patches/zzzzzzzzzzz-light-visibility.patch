@@ -1,0 +1,171 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -17,7 +17,11 @@
+ #endif
+ #ifdef PS3RECOMP_RSX_VULKAN
+ #include "rsx_vulkan_backend.h"
++extern u32 rsx_vk_light_take(void);
++extern u32 rsx_vk_light_visibility(u32 id);
+ #else
++static inline u32 rsx_vk_light_take(void) { return 0; }
++static inline u32 rsx_vk_light_visibility(u32 id) { (void)id; return 0xffff; }
+ static inline void rsx_vulkan_backend_flush_draws(void) {}
+ static inline void rsx_vulkan_backend_flush_method(uint32_t method) { (void)method; }
+ static inline int rsx_vulkan_backend_finish_reports(void) { return 0; }
+@@ -2014,7 +2018,7 @@
+ /* Experimental BCUS98234 MAIN ZPASS slots only. A report never crosses
+  * a drain, FIFO control word, semaphore, transfer or unrelated report.
+  * Retire both Vulkan lanes before publishing any guest-visible byte. */
+-typedef struct { u32 ea, get; } gcm_pending_report;
++typedef struct { u32 ea, get, light_query; } gcm_pending_report;
+ typedef struct { gcm_pending_report entries[8]; u32 count; } gcm_report_batch;
+ 
+ static void gcm_publish_main(u32 rea, u32 get, u32 type, u64 ts, u32 val)
+@@ -2034,7 +2038,8 @@
+     if (rsx_vulkan_backend_finish_reports()) return -1;
+     for (u32 i = 0; i < batch->count; ++i) {
+         const gcm_pending_report r = batch->entries[i];
+-        gcm_publish_main(r.ea, r.get, 1, gcm_report_timestamp(), 0xffff);
++        const u32 value = rsx_vk_light_visibility(r.light_query);
++        gcm_publish_main(r.ea, r.get, 1, gcm_report_timestamp(), value);
+     }
+     batch->count = 0;
+     return 0;
+@@ -2778,7 +2783,8 @@
+                                 const uint64_t now = ps3_ft_now();
+                                 ps3_ft_span(PS3_FT_REPORT_QUEUED, 1, dst, s_fifo_getoff, now, now);
+                             }
+-                            pending.entries[pending.count++] = (gcm_pending_report){dst, s_fifo_getoff};
++                            pending.entries[pending.count++] = (gcm_pending_report){
++                                dst, s_fifo_getoff, rsx_vk_light_take()};
+                             if (pending.count == 8 && gcm_finish_reports(&pending)) return;
+                             continue;
+                         }
+@@ -2800,6 +2806,7 @@
+                      * tells the title every queried object is occluded. */
+                     if (m == 0x1A8) s_report_dma = vm_read32(dea);
+                     if (m == 0x1800) {
++                        (void)rsx_vk_light_take(); /* never carry across an unrelated report */
+                         const u32 v = vm_read32(dea), off = v & 0xFFFFFFu, idx = off / 16u;
+                         const u32 val = (v >> 24) == 1u ? 0xFFFFu : 0u;
+                         const u64 ts = gcm_report_timestamp();
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -93,6 +93,7 @@
+     X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkQueueSubmit) \
+     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) \
+     X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) \
++    X(vkCmdBeginQuery) X(vkCmdEndQuery) \
+     X(vkCreateRenderPass) X(vkDestroyRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) \
+     X(vkCreateShaderModule) X(vkDestroyShaderModule) \
+     X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) \
+@@ -4829,6 +4830,63 @@
+     return slot;
+ }
+ 
++/* One depth-tested proxy between CLEAR_REPORT_VALUE and GET_REPORT.
++ * The FIFO owns this state. A ticket is consumed once, and at most eight
++ * consecutive reports are outstanding. Keep resets outside render passes. */
++extern rsx_dispatch* rsx_draw_engine_transform_bank(void);
++enum { LIGHT_QUERIES = 256, LIGHT_RESET = 32 };
++static struct {
++    VkQueryPool pool;
++    u32 cursor, ticket, clear_serial, end_serial, draws;
++    u32 measured, hidden;
++} light;
++
++static u32 vk_light_prepare(u32 vertices, u32 depth_key)
++{
++    if (!light.pool) return 0;
++    const rsx_dispatch* r = rsx_draw_engine_transform_bank();
++    if (!r) return 0;
++    const u32 serial = r->seen[0x17c8/4];
++    if (light.clear_serial != serial) {
++        light.clear_serial = serial;
++        light.draws = light.ticket = 0;
++    }
++    if (++light.draws != 1 || !serial || r->regs[0x17c8/4] != 1 ||
++        r->current_primitive != 8 || vertices != 4 || depth_key == 0xffffffffu ||
++        r->regs[0x324/4] || r->regs[0xa74/4] != 1 || r->regs[0xa70/4] ||
++        r->regs[0xa6c/4] != 0x203) return 0;
++    const u32 slot = light.cursor++ % LIGHT_QUERIES;
++    if (!(slot % LIGHT_RESET)) {
++        vk_end_batch_render_pass();
++        pvkCmdResetQueryPool(s_vk.cmd, light.pool, slot, LIGHT_RESET);
++    }
++    light.end_serial = r->seen[0x1808/4];
++    return light.ticket = slot + 1;
++}
++
++u32 rsx_vk_light_take(void)
++{
++    if (!light.pool || !light.ticket) return 0;
++    const rsx_dispatch* r = rsx_draw_engine_transform_bank();
++    const u32 id = light.ticket;
++    light.ticket = 0;
++    return r && light.draws == 1 && r->seen[0x17c8/4] == light.clear_serial &&
++           r->seen[0x1808/4] == light.end_serial ? id : 0;
++}
++
++u32 rsx_vk_light_visibility(u32 id)
++{
++    /* Called after both batch lanes finish. Never stall or hide an unknown. */
++    if (!id || !light.pool || s_vk_batch_failed) return 0xffff;
++    uint64_t samples;
++    if (pvkGetQueryPoolResults(s_vk.device, light.pool, id-1, 1, sizeof samples,
++            &samples, sizeof samples, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0xffff;
++    light.hidden += !samples;
++    if (++light.measured == 1 || !(light.measured % 8192))
++        VK_LOG("light visibility: %u hidden / %u measured\n", light.hidden, light.measured);
++    return samples ? 0xffff : 0;
++}
++
+ static void vk_eng_draw(void* user, rsx_topology topology, const void* vertices, u32 vertex_count,
+                         u32 stride, const u32* indices, u32 index_count)
+ {
+@@ -4901,6 +4959,7 @@
+     if (!s_vk_batch_count) {
+         if (vk_begin_commands()) return;
+     }
++    const u32 light_query = vk_light_prepare(vertex_count, dkey);
+     const int same_graphics_state = s_vk_dedup_draw_state && slot &&
+         fb == s_vk_batch_framebuffer && pipe == s_vk_recorded_draw_state.pipeline;
+     if (fb != s_vk_batch_framebuffer) {
+@@ -4956,12 +5015,14 @@
+                              (P->cube_mask | P->volume_mask) ? s_e2.split_pipe_layout : s_g.pipe_layout,
+                              0, 1, &set, 0, NULL);
+     pvkCmdBindVertexBuffers(s_vk.cmd, 0, 1, &vb.buffer, &vb.offset);
++    if (light_query) pvkCmdBeginQuery(s_vk.cmd, light.pool, light_query-1, 0);
+     if (indices && index_count) {
+         pvkCmdBindIndexBuffer(s_vk.cmd, ib.buffer, ib.offset, VK_INDEX_TYPE_UINT32);
+         pvkCmdDrawIndexed(s_vk.cmd, index_count, 1, 0, 0, 0);
+     } else {
+         pvkCmdDraw(s_vk.cmd, vertex_count, 1, 0, 0);
+     }
++    if (light_query) pvkCmdEndQuery(s_vk.cmd, light.pool, light_query-1);
+     if (!slot) {
+         pvkCmdEndRenderPass(s_vk.cmd);
+         vk_submit_and_wait();
+@@ -5137,6 +5198,13 @@
+     if (s_vk.windowed && vk_load_wsi_device_functions())
+         vk_window_drop("the driver has no swapchain functions");
+     pvkGetDeviceQueue(s_vk.device, s_vk.queue_family, 0, &s_vk.queue);
++    const char* visibility = getenv("PS3_K3_LIGHT_VISIBILITY");
++    if (visibility && !strcmp(visibility, "1")) {
++        const VkQueryPoolCreateInfo info = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++            .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = LIGHT_QUERIES };
++        if (pvkCreateQueryPool(s_vk.device, &info, NULL, &light.pool) != VK_SUCCESS)
++            light.pool = VK_NULL_HANDLE;
++    }
+     if (rsx_profile_enabled() && PS3_FT_ON()) {
+         VkQueueFamilyProperties queues[64];
+         u32 count = 64;
+@@ -5290,6 +5358,8 @@
+     if (s_vk.device) {
+         vk_device_idle();
+         if (s_vk.profile_queries) pvkDestroyQueryPool(s_vk.device, s_vk.profile_queries, NULL);
++        if (light.pool) pvkDestroyQueryPool(s_vk.device, light.pool, NULL);
++        memset(&light, 0, sizeof light);
+         vk_guest_shutdown();
+         for (int i = 0; i < VK_PIPELINE_SLOTS; i++)
+             if (s_vk.pipelines[i]) pvkDestroyPipeline(s_vk.device, s_vk.pipelines[i], NULL);

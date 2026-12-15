@@ -18,6 +18,39 @@ checkpoint selection is injected. Close the game before changing level.
 | 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
 | 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
 | 6b | Same as 6, with temporary serial decoding after missed wakeups or long joins |
+| 6c | Same as 6b, plus Vulkan occlusion queries for single-quad light proxies |
+
+### Light visibility (base `ed90e72`)
+
+`./scripts/native.sh 6c` enables `PS3_K3_LIGHT_VISIBILITY=1`. In `nr-tex`,
+149 clear/report intervals contained a single quad with LEQUAL testing,
+no color mask and no depth writes. Returning visible unconditionally can
+allow hidden emitters to produce flares. Measure only this pattern with
+a real depth attachment, consume each query once, and return zero only
+for a completed query with no passing samples. Retain 0xffff for visible
+or unknown results. This is binary visibility, not exact sample counting.
+The eight-report bound, timestamps and publication after GPU completion
+remain in place. Reset groups of 32 outside render passes in a 256-slot pool.
+
+Isolated warm campaign, no videos, temporary HDD1, launcher FXAA,
+`build/bot-nav/spirv`. Initial `light-6b` missed the gameplay marker;
+`light-postref` reached it. In a separate diagnostic build, `light-control`
+and `light-ref` measured queries but kept all proxies visible (6b and
+6b-postref). Both showed bright spots on the cabin floor and characters.
+`light-depth` used zero for occluded proxies and removed those spots
+(60 intervals each). Captures are private and not frame-locked.
+
+Final `light-6c`: 150 intervals, every third presentation dumped, 106
+distinct consecutive samples saved, zero lost trace events. The same
+floor and torso artifacts were absent in the matched view. The log
+reported 18,389 occluded of 24,576 measured before trace completion,
+including startup. No clear black coat flash reproduced. Check later
+campaign scenes and any missing visible lights before promotion.
+Diagnostic only: 10.715 flips/s, 93.33/113.40/120.63 ms mean/p95/p99,
+8.14 low, 251 presents. FIFO wall/CPU/link 60.06/43.32/22.80 ms,
+submit/fence 3.00/16.28 ms, GPU 17.91 ms/25.5%, 1,310 draws. No
+worker CPU samples or interactive rate comparison. SDK patch replay
+and the GCM and draw fixtures passed.
 
 Manual level 6 after `56f1f49`: clean exit, occasional FPS drops, no
 reported graphical issues. The log does not attribute the drops. Compare
