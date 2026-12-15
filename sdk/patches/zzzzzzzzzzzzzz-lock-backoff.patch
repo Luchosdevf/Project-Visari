@@ -1,0 +1,21 @@
+--- a/runtime/spu/spu_coherency.c
++++ b/runtime/spu/spu_coherency.c
+@@ -66,6 +66,18 @@
+     if (s_poll_lock < 0) {
+         const char* option = getenv("PS3_SPU_LOCK_POLL");
+         s_poll_lock = option && !strcmp(option, "1");
++        const char* backoff = getenv("PS3_K3_LOCK_BACKOFF");
++        if (!s_poll_lock && backoff && !strcmp(backoff, "1")) s_poll_lock = 2;
++    }
++    if (s_poll_lock == 2) {
++        /* Only after contention. Space out writes to the shared line,
++         * bounding the delay even when the previous owner is descheduled. */
++        unsigned delay = 2;
++        do {
++            for (unsigned i = 0; i < delay; ++i) __builtin_ia32_pause();
++            if (delay < 8) delay *= 2;
++        } while (atomic_exchange_explicit(&g_lockline, 1, memory_order_acquire));
++        return;
+     }
+     unsigned spins = 0;
+     do {

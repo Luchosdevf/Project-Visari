@@ -22,6 +22,36 @@ checkpoint selection is injected. Close the game before changing level.
 | 6d | Same as 6c, plus one fragment texture descriptor snapshot per draw |
 | 6e | Same as 6d, plus a fast SPU launch check |
 | 6f | Same as 6e, plus direct SPU function lookup (experimental) |
+| 6g | Same as 6f, plus bounded PAUSE backoff on contested reservation locks |
+
+### Reservation contention (base `9d1cf5f`)
+
+`./scripts/native.sh 6g` sets `PS3_K3_LOCK_BACKOFF=1` (6f: 0).
+After a failed exchange, issue 2, 4, then at most 8 PAUSE instructions
+per retry to reduce cache line traffic. Same acquire/release and reservation
+operations; an explicit `PS3_SPU_LOCK_POLL=1` takes precedence.
+
+Warm isolated campaign, no videos, temporary HDD1, launcher FXAA, CPU
+sampling, `build/bot-nav/spirv`. Pre-change `reservebase-d1` (100):
+10.751 flips/s, mean/p95/p99/max 93.01/110.98/116.14/117.13 ms, low 8.54.
+Compare only within each series, controls omitted the override.
+`reserve-11/d2/d3/14` BAAB (100 each) rejected a 32-pause cap:
+10.742 → 10.850 flips/s, mean/p95/p99/max 93.09/110.63/117.16/118.16
+→ 92.17/111.53/115.78/122.26 ms, low 8.48 → 8.20. Lock CPU 16.18 →
+15.43 ms; the worst interval included a 28.90 ms geometry link.
+
+`reserve8-d1/12/13/d4` ABBA (150 each), 8-pause cap: 11.154 → 11.164
+flips/s, mean/p95/p99/max 89.65/108.77/115.07/123.07 →
+89.58/108.40/114.90/118.55 ms, low 8.47 → 8.52. Sampled lock CPU
+14.29 → 13.66 ms, FIFO wall/CPU/link 61.90/44.48/24.38 →
+61.33/44.07/24.81, submit/fence/NV0039 3.10/16.70/1.28 →
+3.11/16.55/1.28, GPU 18.03/26.65% → 17.85/26.5%, ~1,310 draws,
+490 → 494 presents. Uploads 14.75–14.89 MiB, feedback/depth 69.38/25.47
+MiB. One major fault in `reserve8-13` interval 34 (83.85 ms), retained.
+All five inputs acknowledged per run; no lost samples or ≥90 ms parks.
+Pinned SDK replay, SPU context registry fixtures and CTest 7/7 passed.
+Keep experimental: mixed pairs and higher link wait. No interactive or
+pixel comparison. Investigate the geometry waits in intervals 5–7.
 
 ### FIFO producer dispatch (base `52f50a4`)
 
