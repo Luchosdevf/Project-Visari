@@ -1,5 +1,98 @@
 # Campaign and Botzone measurement notes
 
+## Draw analysis, step attribution and fiber stalls (base `263bb15`)
+
+Linux, no CMake build type, launcher FXAA, isolated no-video QA route,
+temporary HDD1, `build/bot-nav/spirv` seed unless specified. Times in ms
+per RSX flip interval. CPU and wait columns overlap. Interactive rate
+unmeasured. 30 distinct frames/s requires a 33.33 ms budget.
+
+### Draws and synchronization
+
+`drawopt-a/b` ABBA, 100 intervals each. A: original unoptimized shader
+analysis (`-DK3_OPT_RSX_PROGRAMS=OFF`); B: `-O2` for the two decompilers
+only. Sizing and input analysis still run on pipeline hits.
+
+| Mode | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 9.925/7.95 | 100.76/117.59/125.42/125.92 | 613.85/49.50 | 78.64/59.60/18.65 | 3.38/18.07/1.60 | 19.46/26.9% | 1521 |
+| B | 10.079/7.97 | 99.21/117.93/124.17/126.55 | 606.65/49.23 | 72.96/54.07/22.61 | 3.35/17.97/1.55 | 19.40/26.9% | 1520 |
+
+Pipeline lookup 8.06 → 3.62, vertex fetch/layout 13.70 → 12.38.
+Staging 18.71–18.73 MiB. No major fault samples or lost events. More
+link wait absorbed much of the CPU benefit. Keep B for lower FIFO CPU;
+p95 and max did not improve. Eight Vulkan readbacks matched between
+separately built reference and optimized hosts with isolated caches.
+
+`drawlarge` BAAB (100 each) queued one 1–4 MiB upload per lane per batch.
+Four synchronous submissions disappeared but waits moved to other flushes.
+Fence 17.94 → 18.00; mean/p95/p99 99.12/117.72/121.69 →
+99.96/118.72/123.80. Removed. `drawrecover` 99.25/117.93/126.76.
+`profiling/post_edges.py build/captures/rep-post 12 --coverage --gaps`
+counts untagged bytes including partial GETs. DoF read 612,928 and 286,560
+bytes with no traced write in the 64 KiB regions at 130B0000 and 130A0000.
+Keep guest publication; tracing does not cover all writers or readers.
+
+### Interpreter
+
+`drawinterp-11`: `SPU_INTERP_STATS=1`, then `python3 profiling/interp_inventory.py
+CAPTURE ELF --frames 40`. Event 46 samples every 256 steps. Gameplay
+shares 010F2180 21.9%, 01140F00 16.4%, 010E4380 11.4%, 011EC280 4.7%.
+The latter led the whole log. These are signature candidates, not CPU
+fractions; the separate whole-log check matched instruction bytes for
+all four. Step sampling off for timings.
+
+* `drawspu` 1823/1855/1887/1951/2047 and reverse (40 each): means
+  99.18/97.55/99.09/98.97/97.11. `drawlong` BAAB and `drawrev` ABBA
+  (100 each) 1823 → 2047: 99.61/117.89/122.50 → 98.80/119.33/125.53,
+  low 8.02 → 7.74. Reject the combined set for worse tails.
+* `drawsingle` BAAB and `drawconfirm` ABBA (100 each, same binary within
+  each series, fiber tracing off). Three major fault samples in
+  `drawconfirm-1823-0`, retained. No ≥90 ms parks or lost events.
+
+| Mask | Flips/s / low | Mean/p95/p99/max | Worker CPU/queue | Interpreter | FIFO wall/CPU/link | Submit/fence/NV0039 | GPU/busy | Draws |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1823 | 10.122/8.03 | 98.80/117.04/121.25/126.67 | 605.96/46.60 | 38.85 | 72.03/53.09/23.09 | 3.37/18.00/1.59 | 19.35/26.8% | 1520 |
+| 1855 | 10.232/8.07 | 97.74/117.21/122.13/126.08 | 596.37/45.90 | 26.84 | 72.25/53.46/22.15 | 3.38/18.05/1.58 | 19.43/27.2% | 1520 |
+
+Select 1855 (add 010F2180) for lower worker CPU and lower mean in all
+four pairs. Small p95/p99 increases; no tail improvement claimed. Staging
+18.72–18.86 MiB. `drawfinal-default` without overrides 98.50/115.36/118.33,
+one major fault sample. `drawfinal-light` without CPU sampling or detailed
+RSX profiling 96.09/112.28/114.56; draw and present counts unavailable.
+CTest 4/4, 33,792 SPU leaf comparisons and pinned SDK replay passed.
+
+### Distinct images and Botzone
+
+Use `PS3RECOMP_VK_COMPARE_RGB=1` with RSX profiling and
+`profiling/campaign_table.py --pool CAPTURE`. Event 10 compares consecutive
+completed RGB readbacks ignoring alpha. This adds CPU work; use separately.
+`drawrgb-11`: 40/64 presentations changed (10.040/s). A changed pixel
+does not establish a new simulation step.
+
+Use `PS3_K3_TRACE_FIBERS=1` and `profiling/fiber_waits.py CAPTURE N`.
+Event 47 spans a complete yield including other fibers. Optional memory
+watches identify overlapping writes; event 38 covers the entire atomic
+line, event 39 is only an attempt. Neither establishes a wakeup.
+
+* `bot-drawfiber` (100, 1855, 11600000:11C00000) deployed. Interval 18
+  took 487.53 including 369.04 of shader builds; the cache gained 392
+  files. Interval 23 included a 263.97 FIFO park, with 5DE04 attempting
+  publication 1.31 before resume. `bot-counter` (100, 14700000:14780000)
+  had a 240.73 yield on 14E2E98C outside the watch, overlapping 203.88
+  of a park on 11A90828. `bot-counter-wide` (60, 1823, 14000000:15000000)
+  had a maximum complete yield of 25.24.
+* Seeded subsequent runs from `bot-drawfiber/spirv`. Rejected
+  `bot-fiber-seed` (100, 1,213,762 dropped events). `bot-fiber-short`
+  and `bot-fiber-repeat` (60 each, wide watches) observed maximum yields
+  of 43.30 and 27.30. Shorter yields sometimes ended within 0.16 of
+  PPU store attempts from 003348D4. No equivalent evidence for long ones.
+* `bot-drawfinal` (100, RGB + fiber tracing, no memory watches) deployed:
+  100/170 changed, 8.599/s, 116.29/135.28/161.25, max 366.10, low 2.73.
+  A 241.04 yield on 14B111EC overlapped 207.04 of a 284.19 FIFO park.
+  Different spawns and draw counts preclude comparing cache performance.
+  Identify the counter producer during a long stall before tuning scheduling.
+
 ## FP16 upload and WWS dispatch (base `b1f5708`)
 
 Warm campaign, launcher FXAA, isolated QA HDD0, temporary HDD1, same

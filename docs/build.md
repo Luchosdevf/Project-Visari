@@ -72,8 +72,10 @@ Linux records Vulkan colour feedback copies with the draw batch. Use
 `PS3RECOMP_VK_BATCH_FEEDBACK=0` for synchronous snapshots or `2` to join
 the producer but wait before returning the snapshot.
 
-Linux uses `PS3_K3_GFX_LIFTS=1823`. Set `PS3_K3_GFX_LIFTS=783` to
-restore the previous WWS set. `PS3_RSX_VECTOR_FP16=0` selects scalar
+Linux uses `PS3_K3_GFX_LIFTS=1855`. Set `PS3_K3_GFX_LIFTS=1823` to
+restore the previous WWS set. `-DK3_OPT_RSX_PROGRAMS=OFF` restores the
+previous shader analysis flags in builds without a CMake build type.
+`PS3_RSX_VECTOR_FP16=0` selects scalar
 linear FP16 texture decoding. `PS3_RSX_DIRECT_TEXTURE_UPLOAD=0` restores
 the intermediate CPU copy for ordinary Vulkan texture uploads.
 

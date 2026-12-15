@@ -1,0 +1,57 @@
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -261,6 +261,8 @@
+     u32              presented;
+     const char*      dump_path;
+     u32              dump_every;       /* write every nth presented frame */
++    u8*              previous_rgb;
++    int              previous_valid;
+ } vk_state;
+ 
+ static vk_state s_vk;
+@@ -2334,7 +2336,24 @@
+     s_vk.presented++;
+     if (begin) {
+         const uint64_t now = ps3_ft_now();
+-        ps3_ft_span(PS3_FT_PRESENT, 0, s_vk.presented, s_vk.windowed, now, now);
++        /* Diagnostic only: count changed RGB images, ignoring alpha.
++         * who: 0 unknown, 1 repeated, 2 changed. */
++        u32 change = 0;
++        if (s_vk.previous_rgb) {
++            const size_t bytes = (size_t)s_vk.width * s_vk.height * 4;
++            if (s_vk.previous_valid) {
++                change = 1;
++                for (size_t i = 0; i < bytes; i += 4) {
++                    if (memcmp(px + i, s_vk.previous_rgb + i, 3)) {
++                        change = 2;
++                        break;
++                    }
++                }
++            }
++            memcpy(s_vk.previous_rgb, px, bytes);
++            s_vk.previous_valid = 1;
++        }
++        ps3_ft_span(PS3_FT_PRESENT, change, s_vk.presented, s_vk.windowed, now, now);
+     }
+     if (s_vk.dump_path && (s_vk.presented % s_vk.dump_every) == 0) vk_dump_ppm(px);
+     vk_present_window();
+@@ -5152,6 +5171,9 @@
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, s_vk.depth_aspect)) return -1;
+     if (vk_create_host_buffer(&s_vk.readback, (VkDeviceSize)s_vk.width * s_vk.height * 4u,
+                               VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
++    const char* compare_rgb = getenv("PS3RECOMP_VK_COMPARE_RGB");
++    if (compare_rgb && !strcmp(compare_rgb, "1"))
++        s_vk.previous_rgb = malloc((size_t)s_vk.width * s_vk.height * 4);
+     if (vk_create_render_pass()) return -1;
+     if (vk_create_pipeline_objects()) return -1;
+     if (vk_guest_init()) {
+@@ -5265,6 +5287,9 @@
+         vk_destroy_image(&s_vk.depth);
+         vk_destroy_image(&s_vk.color);
+         vk_destroy_buffer(&s_vk.vertices);
++        free(s_vk.previous_rgb);
++        s_vk.previous_rgb = NULL;
++        s_vk.previous_valid = 0;
+         vk_destroy_buffer(&s_vk.readback);
+         if (s_vk_batch_lanes[1].fence) pvkDestroyFence(s_vk.device, s_vk_batch_lanes[1].fence, NULL);
+         if (s_vk_batch_lanes[0].fence) pvkDestroyFence(s_vk.device, s_vk_batch_lanes[0].fence, NULL);

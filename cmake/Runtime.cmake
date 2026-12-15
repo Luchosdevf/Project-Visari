@@ -69,6 +69,15 @@ set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/rsx_draw_engine.c"
              TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_OPTIONS
              "$<$<CONFIG:>:-O2>")
 
+# Program sizing and input analysis also run on draws with cached pipelines.
+option(K3_OPT_RSX_PROGRAMS "Optimize RSX shader analysis in untyped builds" ON)
+if(K3_OPT_RSX_PROGRAMS)
+    set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/rsx_fp_decompiler.c"
+                        "${PS3RECOMP_DIR}/libs/video/rsx_vp_decompiler.c"
+                 TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY COMPILE_OPTIONS
+                 "$<$<CONFIG:>:-O2>")
+endif()
+
 # ---------------------------------------------------------------------------
 # The HLE NID table
 # ---------------------------------------------------------------------------

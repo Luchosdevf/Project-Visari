@@ -18,6 +18,8 @@ The final `.local/ps3recomp/` directory appears only after all steps succeed.
 | `patches/zzzz-report-trace.patch` | Trace MAIN reports, watched scalar loads, RSX copies and guest readback rows; test report layout |
 | `patches/zzzzz-report-batch.patch` | Bounded MAIN report grouping with explicit Vulkan completion |
 | `patches/zzzzzz-fp16-rows.patch` | SSSE3 byte swaps for pitched linear FP16 texture rows |
+| `patches/zzzzzzz-interp-samples.patch` | Timestamped SPU step samples and PPU fiber event IDs |
+| `patches/zzzzzzz-present-rgb.patch` | Optional RGB comparisons on completed Vulkan readbacks |
 | `patches/video.patch` | GCM, RSX command processing, vertex/texture paths and Vulkan |
 | `patches/video_r32f.patch` | Publish scalar depth results to guest memory before label release |
 | `patches/visari-session.patch` | Revisioned font-library initialization, optional disc probes and GCM handler diagnostics |

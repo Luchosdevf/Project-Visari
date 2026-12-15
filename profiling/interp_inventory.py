@@ -10,7 +10,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from generate import ELF_SHA256
 
 
-def inventory(capture, elf):
+def gameplay(capture, frames, headers):
+    marker = float((capture/"events.tsv").read_text().split()[0]) * 1e6
+    flips, samples = set(), []
+    with (capture/"frame.ftrace").open() as trace:
+        if not next(trace).strip().endswith(" dropped=0"):
+            raise ValueError("incomplete trace")
+        for line in trace:
+            if not line.startswith(("8 ", "46 ")):
+                continue
+            kind, _, job, pc, start, _ = line.split()
+            t = float(start)
+            if t < marker:
+                continue
+            if kind == "8":
+                flips.add(t)
+            else:
+                samples.append((t, job.zfill(8).lower(), int(pc, 16)))
+    if not 0 < frames < len(flips):
+        raise ValueError("incomplete gameplay window")
+    first, last = sorted(flips)[0], sorted(flips)[frames]
+    counts, pages = Counter(), defaultdict(Counter)
+    for t, job, pc in samples:
+        if first <= t < last:
+            counts[job] += 1
+            pages[job][pc & ~1023] += 1
+    if not counts:
+        raise ValueError("no event 46 samples; use SPU_INTERP_STATS=1 with the updated SDK")
+    print("Gameplay only, every 256 steps. Signature candidates, not verified code or CPU time.")
+    print("signature candidate samples share hottest LS pages")
+    total = sum(counts.values())
+    for job, count in counts.most_common():
+        offsets = headers.get(job, ())
+        candidate = f"{offsets[0]+0x10000:08X}" if job != "00000000" and len(offsets) == 1 else "-"
+        print(job, candidate, count, f"{count/total:.1%}",
+              *[f"{page:05X}" for page, _ in pages[job].most_common(4)])
+
+
+def inventory(capture, elf, frames=None):
     image = elf.read_bytes()
     if sha256(image).hexdigest() != ELF_SHA256:
         raise ValueError("unexpected input revision")
@@ -18,6 +55,8 @@ def inventory(capture, elf):
     for offset in range(0, len(image) - 36, 128):
         if image[offset+32:offset+36] == bytes.fromhex("c0dec0de"):
             headers[image[offset:offset+4].hex()].append(offset)
+    if frames is not None:
+        return gameplay(capture, frames, headers)
     pattern = re.compile(r"\[spu-interp\].*?job=([0-9A-Fa-f]{8}) ([0-9.]+)M steps/s"
                          r" sample=([0-9A-Fa-f]+):([0-9A-Fa-f]{32})")
     bins, sites, rates = Counter(), defaultdict(Counter), Counter()
@@ -49,5 +88,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("elf", type=Path)
+    parser.add_argument("--frames", type=int, help="restrict step samples to this many gameplay intervals")
     args = parser.parse_args()
-    inventory(args.capture, args.elf)
+    inventory(args.capture, args.elf, args.frames)

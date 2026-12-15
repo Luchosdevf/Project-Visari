@@ -1,6 +1,7 @@
 // The title switches PPU stacks and returns through a saved LR. Each live
 // guest stack needs a corresponding native stack for its lifted call frames.
 #include "ppu_recomp.h"
+#include "ps3emu/ps3_ftrace.h"
 
 #include <array>
 #include <cstdio>
@@ -145,10 +146,20 @@ void func_000C3A54(ppu_context* ctx)
 
 void func_000C3A68(ppu_context* ctx)
 {
+    // Capture the arguments before the guest saves this stack. The span
+    // includes time spent running other fibers, not just counter polling.
+    static const bool trace = [] {
+        const char* opt = std::getenv("PS3_K3_TRACE_FIBERS");
+        return opt && !std::strcmp(opt, "1");
+    }();
+    const auto start = trace ? ps3_ft_now() : 0;
+    const uint32_t caller = ctx->lr, scheduler = ctx->gpr[3], counter = ctx->gpr[4];
     try {
         k3_guest_yield_fiber(ctx);
     } catch (const ResumeGuest&) {
         // Continue above the yield with the state restored by the guest.
+        if (trace)
+            ps3_ft_span(PS3_FT_FIBER_YIELD, caller, scheduler, counter, start, ps3_ft_now());
     }
 }
 

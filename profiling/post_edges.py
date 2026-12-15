@@ -10,7 +10,7 @@ NAMES = {
 BASE, END = 0x12910400, 0x13800000
 
 
-def edges(path, frames, coverage=None, writers=False):
+def edges(path, frames, coverage=None, writers=False, gaps=None):
     if "PS3_FTRACE_MEMORY=12910400:13800000" not in (path/"mode.txt").read_text().splitlines():
         raise ValueError("requires PS3_FTRACE_MEMORY=12910400:13800000")
     marker = float((path/"events.tsv").read_text().split()[0])*1e6
@@ -57,15 +57,24 @@ def edges(path, frames, coverage=None, writers=False):
         raise ValueError("too many distinct writers for byte tags")
     labels = [None, *names.values()]
     owners = bytearray(END-BASE)
+    touched = bytearray(END-BASE) if gaps is not None else None
     totals = Counter()
     for t, action, lo, hi, sig, length in sorted(events):
         if t >= last:
             break
         if action != 1:
             owners[lo:hi] = bytes([tags[sig] if action == 2 else 0])*(hi-lo)
+            if touched is not None and action == 0:
+                touched[lo:hi] = b"\1" * (hi-lo)
         elif t >= first:
             block = owners[lo:hi]
             sources = set(block)
+            if gaps is not None and 0 in sources:
+                # Count only untagged bytes, including parts of mixed GETs.
+                for i, tag in enumerate(block, lo):
+                    if not tag:
+                        state = "invalidated" if touched[i] else "unseen"
+                        gaps[NAMES[sig], state, (BASE+i) & ~0xffff] += 1
             if coverage is not None:
                 # A single tag may span many PUTs by different jobs of the
                 # same type. Never count clipped GETs as fully covered.
@@ -90,11 +99,18 @@ if __name__ == "__main__":
     parser.add_argument("--coverage", action="store_true",
                         help="group observed GETs by whole-range producer signature")
     parser.add_argument("--writers", action="store_true",
-                        help="include all traced PUTs, copies and atomics, seeding from pre-marker writes")
+                         help="include all traced PUTs, copies and atomics, seeding from pre-marker writes")
+    parser.add_argument("--gaps", action="store_true",
+                        help="include all writers and locate untagged GET bytes by 64 KiB region")
     args = parser.parse_args()
     coverage = Counter() if args.coverage else None
-    for (source, target), size in edges(args.capture, args.frames, coverage, args.writers).most_common():
+    gaps = Counter() if args.gaps else None
+    for (source, target), size in edges(args.capture, args.frames, coverage,
+                                        args.writers or args.gaps, gaps).most_common():
         print(f"{source} -> {target}: {size:,} B")
+    if gaps is not None:
+        for (target, state, region), size in gaps.most_common():
+            print(f"{target} {state} {region:08x}: {size:,} B")
     if coverage is not None:
         print("GET coverage (in-range bytes; signatures, not individual jobs):")
         for target, source, unit in sorted(coverage):

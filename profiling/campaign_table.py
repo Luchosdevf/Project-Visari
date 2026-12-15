@@ -45,10 +45,19 @@ def intervals(root):
     frames = int(extract((root/"profile.txt").read_text(), r"^(\d+) frames:")[0])
     marker = float((root/"events.tsv").read_text().split()[0]) * 1e6
 
+    presents = []
+
     def read_flips(trace):
         if not trace.readline().rstrip().endswith(b" dropped=0"):
             raise ValueError(f"{root}: incomplete trace")
-        return sorted({float(line.split()[4]) for line in trace if line.startswith(b"8 ")})
+        flips = set()
+        for line in trace:
+            if line.startswith(b"8 "):
+                flips.add(float(line.split()[4]))
+            elif line.startswith(b"10 "):
+                _, change, number, _, t, _ = line.split()
+                presents.append((float(t), int(number, 16), int(change)))
+        return sorted(flips)
 
     path = root/"frame.ftrace"
     if path.exists():
@@ -62,6 +71,15 @@ def intervals(root):
     window = [t for t in flips if t >= marker][:frames+1]
     if not frames or len(window) != frames+1:
         raise ValueError(f"{root}: expected {frames+1} flips, got {len(window)}")
+    samples = sorted(p for p in presents if window[0] <= p[0] < window[-1])
+    if any(change for _, _, change in samples):
+        if any(change not in (1, 2) for _, _, change in samples) or any(
+                b[1] != a[1] + 1 for a, b in zip(samples, samples[1:])):
+            raise ValueError(f"{root}: incomplete RGB comparison")
+        changed = sum(change == 2 for _, _, change in samples)
+        seconds = (window[-1] - window[0]) / 1e6
+        print(f"{root.name}: {changed}/{len(samples)} presents changed RGB "
+              f"({changed/seconds:.3f} changes/s)")
     return [(b-a)/1000 for a, b in zip(window, window[1:])]
 
 

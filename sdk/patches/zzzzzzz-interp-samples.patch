@@ -1,0 +1,34 @@
+--- a/runtime/spu/spu_interp.c
++++ b/runtime/spu/spu_interp.c
+@@ -7,6 +7,9 @@
+  */
+ #include <time.h>
+ #include "spu_interp.h"
++#ifdef __linux__
++#include "ps3emu/ps3_ftrace.h"
++#endif
+ /* Keep the interpreter executable on x86-64 CPUs without AVX2. Only the
+  * existing vector arithmetic helpers are built with that target. */
+ #if defined(__linux__) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+@@ -472,6 +475,10 @@
+     const uint32_t page = ctx->pc & ~0x3ffu;
+     const uint32_t job = page >= 0x4000u && spu_ls_read32(ctx, 0x4020) == 0xc0dec0deu
+         ? spu_ls_read32(ctx, 0x4000) : 0;
++#ifdef __linux__
++    const uint64_t timestamp = ps3_ft_now();
++    ps3_ft_span(PS3_FT_INTERP_SAMPLE, ctx->spu_id, job, ctx->pc, timestamp, timestamp);
++#endif
+     for (int k = 0; k < BIN_COUNT; ++k) {
+         if (bins[k].count && (bins[k].image != ctx->image_id ||
+             bins[k].page != page || bins[k].job != job)) continue;
+--- a/include/ps3emu/ps3_ftrace.h
++++ b/include/ps3emu/ps3_ftrace.h
+@@ -86,6 +86,8 @@
+     PS3_FT_RANGE_COLOR = 43, /* Guest row write: who = format, a = EA, b = bytes */
+     PS3_FT_RANGE_DEPTH = 44, /* Guest row write: who = bytes per pixel, a = EA, b = bytes */
+     PS3_FT_REPORT_QUEUED = 45, /* who = report type, a = EA, b = FIFO offset */
++    PS3_FT_INTERP_SAMPLE = 46, /* who = SPU, a = WWS signature or zero, b = PC */
++    PS3_FT_FIBER_YIELD = 47, /* who = caller LR, a = scheduler, b = polled EA */
+ };
+ 
+ enum ps3_ft_spu_async_stage {
