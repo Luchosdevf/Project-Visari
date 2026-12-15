@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-stage=${1:-6}
+stage=${1:-5}
 case "$stage" in
-    [0-6]) ;;
+    [0-5]) ;;
     *) echo 'Usage: bash scripts/native.sh STAGE [DISC_ROOT]' >&2; exit 2 ;;
 esac
 disc=${2:-"$root/.local/no-video"}
@@ -26,10 +26,6 @@ export PS3_K3_GFX_LIFTS=1855
 if (( stage >= 5 )); then
     # 0x40 = 01140F00; 0x80 = 010E4380. Read before main by WWS.
     export PS3_K3_GFX_LIFTS=$((1855 | 0x40 | 0x80))
-fi
-unset PS3_RSX_VERTEX_WORKER PS3_K3_VERTEX_CHUNKS
-if (( stage >= 6 )); then
-    export PS3_RSX_VERTEX_WORKER=2048 PS3_K3_VERTEX_CHUNKS=1
 fi
 echo "Visari experimental stage $stage (WWS mask $PS3_K3_GFX_LIFTS)" >&2
 exec bash "$root/scripts/run.sh" "$disc"
