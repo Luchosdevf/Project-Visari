@@ -19,6 +19,28 @@ checkpoint selection is injected. Close the game before changing level.
 | 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
 | 6b | Same as 6, with temporary serial decoding after missed wakeups or long joins |
 | 6c | Same as 6b, plus Vulkan occlusion queries for single-quad light proxies |
+| 6d | Same as 6c, plus one fragment texture descriptor snapshot per draw |
+
+### Draw texture descriptors (base `b23966c`)
+
+`./scripts/native.sh 6d` sets `PS3_K3_DRAW_TEXTURES=1` instead of 0 (6c).
+Decode the sixteen fragment texture registers once for pipeline analysis
+and binding; keep guest data, resource lookup and invalidation live.
+`txcheck` used `verify` for 12 intervals and compared each reused descriptor
+against a fresh decode without mismatch. CTest 7/7 and pinned SDK replay passed.
+
+Warm isolated campaign, no videos, temporary HDD1, `build/bot-nav/spirv`,
+launcher FXAA and CPU sampling. ABBA 60 intervals each: `txdesc-01`
+(pre-change build), `txpair-11`, `txpair-12`, `txpair-03`. Pipeline lookup
+3.82 → 3.60 ms (2.64 → 2.49 µs/draw), texture binding 25.16 → 25.33 ms.
+Pooled 10.219 → 10.250 flips/s; mean/p95/p99/max 97.86/117.03/127.44/129.47
+→ 97.56/116.16/122.33/123.70 ms, 1% low 7.78 → 8.13. Presents 191 → 190.
+FIFO wall/CPU/link 69.06/47.54/25.62 → 68.65/47.62/25.74 ms, fence
+20.54 → 20.21, NV0039 1.26 → 1.26 ms, GPU 21.85 → 21.54 ms,
+busy 27.2 → 26.6%, ~1,446 draws and 15.65–15.67 MiB uploads per interval.
+All five inputs acknowledged, no dropped trace/CPU samples or sampled major
+faults. Keep opt-in: small overall difference, no pixel or interactive
+comparison. Recheck FIFO producer waits in longer runs.
 
 ### Light visibility (base `ed90e72`)
 

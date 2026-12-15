@@ -1,0 +1,113 @@
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -1796,6 +1796,27 @@
+     return mask;
+ }
+ 
++/* FIFO-owned register snapshot. Never cache guest bytes or image handles. */
++static int draw_texture_mode;
++static rsx_dsp_texture draw_textures[RSX_DSP_NUM_TEXTURES];
++
++static inline void eng_draw_texture(u32 unit, rsx_dsp_texture* out)
++{
++    if (!draw_texture_mode) {
++        rsx_dsp_get_texture(&g.rsx, unit, out);
++        return;
++    }
++    *out = draw_textures[unit];
++    if (draw_texture_mode == 2) {
++        rsx_dsp_texture ref;
++        rsx_dsp_get_texture(&g.rsx, unit, &ref);
++        if (memcmp(&ref, &draw_textures[unit], sizeof ref)) {
++            fprintf(stderr, "FATAL: draw texture mismatch at unit %u\n", unit);
++            abort();
++        }
++    }
++}
++
+ /* Units addressed in texels (RSX_TEX_FMT_UNNORM), with each one's size in
+  * dim. No host sampling mode is unnormalised for these, so the fragment
+  * program divides the coordinates instead, and the divisor makes the sizes
+@@ -1805,7 +1826,7 @@
+     u32 mask = 0;
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+         rsx_dsp_texture t;
+-        rsx_dsp_get_texture(&g.rsx, u, &t);
++        eng_draw_texture(u, &t);
+         dim[u][0] = dim[u][1] = 0;
+         if (!t.enabled || !(t.format & RSX_TEX_FMT_UNNORM) || !t.width || !t.height)
+             continue;
+@@ -1826,7 +1847,7 @@
+     u32 mask = 0;
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+         rsx_dsp_texture t;
+-        rsx_dsp_get_texture(&g.rsx, u, &t);
++        eng_draw_texture(u, &t);
+         if (t.enabled && !t.cubemap && t.dimension == 3 && t.depth > 1 && t.width && t.height)
+             mask |= 1u << u;
+     }
+@@ -1838,7 +1859,7 @@
+     u32 mask = 0;
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+         rsx_dsp_texture t;
+-        rsx_dsp_get_texture(&g.rsx, u, &t);
++        eng_draw_texture(u, &t);
+         /* A cube face is square by construction, so a non-square image
+          * cannot be one; the fragment program is compiled against this mask
+          * and a texturecube slot filled with a 2D texture is a validation
+@@ -2095,7 +2116,7 @@
+     for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
+         if (!(sampled_units & (1u << u))) continue;
+         rsx_dsp_texture t;
+-        rsx_dsp_get_texture(&g.rsx, u, &t);
++        eng_draw_texture(u, &t);
+         rsx_fp_shadow_desc_from_texture(&shadow[u], t.format, t.dimension,
+             t.cubemap, t.mipmaps, t.filter, t.wrap, t.control0);
+         if (shadow[u].enabled) shadow_mask |= 1u << u;
+@@ -2106,7 +2127,7 @@
+     u32 gamma_enabled = 0, expand_enabled = 0;
+     if (!fixed) for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) {
+         if (!(sampled_units & (1u << u))) continue;
+-        rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
++        rsx_dsp_texture t; eng_draw_texture(u, &t);
+         if (!t.enabled) continue;
+         gamma_masks[u] = rsx_texture_gamma_mask(t.format, t.remap, t.filter, t.wrap);
+         expand_masks[u] = rsx_texture_expand_mask(t.format, t.remap, t.filter, t.wrap);
+@@ -2216,7 +2237,7 @@
+      * Counting draws would spend the entire trace on the splash shader. */
+     if (!fixed && (sampled_units & 1u) && getenv("RSX_ENGINE_FPCDBG")) {
+         rsx_dsp_texture texture;
+-        rsx_dsp_get_texture(&g.rsx, 0, &texture);
++        eng_draw_texture(0, &texture);
+         if (texture.enabled && texture.width == 4096 && texture.height == 4096) {
+             fprintf(stderr, "[fpc] fp=%016llx count=%u:",
+                     (unsigned long long)eng_fp_debug_hash(fp_uc, fp_size), g.fp_constants.count);
+@@ -2880,7 +2901,7 @@
+     for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
+         if (!((tex_used >> u) & 1u)) continue;
+         rsx_dsp_texture t;
+-        rsx_dsp_get_texture(&g.rsx, u, &t);
++        eng_draw_texture(u, &t);
+         /* A unit left enabled by an earlier draw but not sampled by this
+          * program is skipped: resolving it would cost a cache check, and an
+          * aliased surface a store to guest memory, for nothing. */
+@@ -3426,6 +3447,9 @@
+     u32 tex_used = 0;
+     u64 fp_hash = 0;
+     stage_start = rsx_profile_start();
++    if (draw_texture_mode)
++        for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
++            rsx_dsp_get_texture(&g.rsx, u, &draw_textures[u]);
+     const u32 pipeline = eng_pipeline_get(&layout, &rs,
+                                           eng_surface_format(sf.color_format),
+                                           n_targets, &pipeline_is_fixed, &tex_used,
+@@ -3739,6 +3763,9 @@
+     g.mapped_depth = mapped_depth && !strcmp(mapped_depth, "1");
+     const char* retain = getenv("PS3_K3_RESIDENT_IMAGES");
+     g.retain_feedback = retain && !strcmp(retain, "1");
++    const char* snapshot = getenv("PS3_K3_DRAW_TEXTURES");
++    draw_texture_mode = snapshot && !strcmp(snapshot, "verify") ? 2 :
++                        snapshot && !strcmp(snapshot, "1");
+ #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+     const char* vertex_batch = getenv("PS3_RSX_VERTEX_BATCH");
+     g.vertex_batch = vertex_batch && !strcmp(vertex_batch, "1") && __builtin_cpu_supports("avx2");
