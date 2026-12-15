@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-stage=${1:-6}
+stage=${1:-5}
 case "$stage" in
     [0-6]) ;;
     *) echo 'Usage: bash scripts/native.sh STAGE [DISC_ROOT]' >&2; exit 2 ;;

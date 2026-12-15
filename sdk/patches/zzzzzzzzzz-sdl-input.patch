@@ -1,0 +1,107 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -346,6 +346,18 @@
+     r->sent_ms = on ? pad_now_ms() : 0;
+ }
+ 
++/* Serialize SDL2-compat device enumeration with the video event pump.
++ * Always acquire this before SDL's internal joystick lock. */
++#ifdef __linux__
++#include <pthread.h>
++pthread_mutex_t visari_sdl_input_lock = PTHREAD_MUTEX_INITIALIZER;
++#define PAD_ENTER() pthread_mutex_lock(&visari_sdl_input_lock)
++#define PAD_LEAVE() pthread_mutex_unlock(&visari_sdl_input_lock)
++#else
++#define PAD_ENTER() ((void)0)
++#define PAD_LEAVE() ((void)0)
++#endif
++
+ static void pad_sdl_update_ports(void)
+ {
+     const u32 ports = s_max_connect < PAD_MAX_HOST_PORTS ? s_max_connect : PAD_MAX_HOST_PORTS;
+@@ -381,7 +393,8 @@
+ 
+ static void pad_poll_sdl2(void)
+ {
+-    if (!s_sdl_inited) return;
++    PAD_ENTER();
++    if (!s_sdl_inited) { PAD_LEAVE(); return; }
+ 
+     SDL_LockJoysticks();
+     SDL_GameControllerUpdate();
+@@ -447,6 +460,7 @@
+         s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+     }
+     SDL_UnlockJoysticks();
++    PAD_LEAVE();
+ }
+ 
+ /* Keyboard fallback for port 0, mirroring the XInput build's mapping. SDL's
+@@ -517,14 +531,17 @@
+ 
+ static void pad_init_backend(void)
+ {
++    PAD_ENTER();
+     s_sdl_inited = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
+     if (!s_sdl_inited)
+         fprintf(stderr, "[cellPad] SDL controller initialization failed: %s\n", SDL_GetError());
++    PAD_LEAVE();
+ }
+ 
+ static void pad_shutdown_backend(void)
+ {
+-    if (!s_sdl_inited) return;
++    PAD_ENTER();
++    if (!s_sdl_inited) { PAD_LEAVE(); return; }
+     SDL_LockJoysticks();
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+         if (s_sdl_controllers[i]) {
+@@ -537,6 +554,7 @@
+     SDL_UnlockJoysticks();
+     SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+     s_sdl_inited = 0;
++    PAD_LEAVE();
+ }
+ 
+ #endif /* PAD_BACKEND_SDL2 */
+@@ -1233,7 +1251,8 @@
+     pad_rumble_levels(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL],
+                       param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE], &lo, &hi);
+ #if PAD_BACKEND_SDL2
+-    if (!s_sdl_inited) return CELL_OK;
++    PAD_ENTER();
++    if (!s_sdl_inited) { PAD_LEAVE(); return CELL_OK; }
+     SDL_LockJoysticks();
+ #endif
+     s_rumble[port_no].lo = lo;
+@@ -1252,6 +1271,7 @@
+ #if PAD_BACKEND_SDL2
+     pad_sdl_rumble_send((int)port_no);
+     SDL_UnlockJoysticks();
++    PAD_LEAVE();
+ #endif
+ 
+     return CELL_OK;
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -5332,6 +5332,10 @@
+ int rsx_vulkan_backend_pump_messages(void)
+ {
+     if (!s_vk.windowed) return 0;
++#ifdef __linux__
++    extern pthread_mutex_t visari_sdl_input_lock;
++    pthread_mutex_lock(&visari_sdl_input_lock);
++#endif
+     int quit = 0;
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
+@@ -5343,6 +5347,9 @@
+             visari_hud(NULL, NULL, 0, 2);
+     }
+     cellPadUpdateSdlKeyboard();
++#ifdef __linux__
++    pthread_mutex_unlock(&visari_sdl_input_lock);
++#endif
+     return quit ? -1 : 0;
+ }
+ 

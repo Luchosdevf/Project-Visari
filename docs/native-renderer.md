@@ -2,7 +2,7 @@
 
 ## Manual cumulative profile (base `c749245`)
 
-Run `./scripts/native.sh 6` from the project root after rebuilding the
+Run `./scripts/native.sh 5` from the project root after rebuilding the
 Linux executable. The default disc view is `.local/no-video`; an optional
 second argument selects another disc root. This is an interactive launch
 using the normal save directory, menus and controller. No pad script or
@@ -17,6 +17,12 @@ checkpoint selection is injected. Close the game before changing level.
 | 4 | Direct mapped scene composition, paired blur jobs and eligible parallel motion/DoF loops (`K3_POST_COMPUTE=ON`, Zen 3 post and Vulkan) |
 | 5 | Register 01140F00 and 010E4380 native overlays, with PB selector tables when enabled; mask 2047 |
 | 6 | One helper shares vertex decoding in 256-vertex chunks on prepared draws with at least 2048 vertices and 128 KiB output |
+
+Manual startup failure (`92eb4bc`, level 6): SIGABRT during `cellPadInit`
+in SDL2-compat `SDL_NumJoysticks`. The core had no vertex helper thread,
+no pending work and a zero chunk cursor. Serialize Linux controller access
+and Vulkan event pumping as a mitigation; earlier heap corruption is still
+possible. Default to level 5 pending manual confirmation.
 
 Manual level 5 feedback (`634b772`): higher FPS peaks, no observed visual
 issues. No sustained FPS or percentile measurements. Level 6 uses the same
