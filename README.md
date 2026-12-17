@@ -232,14 +232,16 @@ filas con la misma caché inicial.
 | --- | --- | ---: | ---: | ---: | ---: |
 | Parcial · 1835 shaders | 6v | 11,193 | 89,34 / 116,74 / 151,24 | 22,88 | 18,06 |
 | Parcial · 1835 shaders | 6x | 11,131 | 89,84 / 116,39 / 153,93 | 23,23 | 18,11 |
-| Completa · 13.304 shaders | 6w | 11,336 | 88,22 / 109,35 / 114,09 | 24,89 | 18,13 |
-| Completa · 13.304 shaders | 6x | 11,437 | 87,44 / 107,87 / 112,78 | 23,96 | 18,11 |
+| Completa · 13.304 shaders | 6v | 11,275 | 88,69 / 108,83 / 112,40 | 24,01 | 18,08 |
+| Completa · 13.304 shaders | 6x | 11,431 | 87,48 / 107,22 / 111,75 | 23,66 | 18,07 |
 
 Con caché parcial, 6x redujo un **11,7 %** el tiempo de CPU muestreado en
 `PB.Geometry` frente a 6v, pero el cuadro completo tardó 0,50 ms más en
-promedio. Con caché completa, 6x mejoró la media frente a 6w en 0,78 ms,
-sin repetir la mejora en ambos pares. Las esperas de enlace del FIFO
-siguen por encima del objetivo provisional de 20 ms por intervalo.
+promedio. Con caché completa, 6x mejoró en ambos pares frente a 6v:
+la media bajó **1,21 ms** y los intervalos de 100 ms o más pasaron de
+42 a 33. No se escribieron shaders nuevos en esta última prueba. Las esperas
+de enlace del FIFO siguen por encima del objetivo provisional de 20 ms
+por intervalo.
 
 **Referencias publicadas con caché precalentada.** La comparación de
 [6k con 6i](docs/native-renderer.md) abarcó 300 intervalos por perfil.
