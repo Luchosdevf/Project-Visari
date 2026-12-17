@@ -8,6 +8,10 @@ PowerPC y programas SPU seleccionados a código nativo. El entorno de ejecución
 atiende las llamadas al sistema, interpreta las tareas SPU restantes y traduce
 los comandos gráficos de la RSX a Vulkan.
 
+> **Rendimiento con GPU dedicada:** En una prueba de la versión actual del
+> port en Windows 11, el rendimiento fue idéntico con y sin una
+> **NVIDIA GeForce GTX 1660 SUPER**.
+
 Ya se llegó al menú principal, al inicio de la campaña y a **Botzone sin conexión**
 en Autopista Corinto (Zona de guerra, ocho bots en dificultad Recluta).
 El perfil experimental **6i** alcanzó **20,08 FPS de presentación** durante un
@@ -24,8 +28,7 @@ No distribuye el ejecutable ni los recursos del juego, firmware, claves, código
 traducido ni binarios listos para jugar.
 
 **Windows:** el [lanzador experimental para WSL2 y WSLg](docs/windows.md)
-compila y ejecuta la versión de Linux dentro de WSL. Falta verificarlo en un
-equipo con Windows.
+compila y ejecuta la versión de Linux dentro de WSL.
 
 ## Qué funciona
 
