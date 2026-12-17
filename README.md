@@ -8,9 +8,11 @@ PowerPC y programas SPU seleccionados a código nativo. El entorno de ejecución
 atiende las llamadas al sistema, interpreta las tareas SPU restantes y traduce
 los comandos gráficos de la RSX a Vulkan.
 
-> **Rendimiento con GPU dedicada:** En una prueba de la versión actual del
-> port en Windows 11, el rendimiento fue idéntico con y sin una
-> **NVIDIA GeForce GTX 1660 SUPER**.
+> [!WARNING]
+> **En su estado actual, el port no obtiene ninguna mejora de rendimiento
+> al utilizar una GPU dedicada en la configuración probada.**
+> En Windows 11, la tasa de fotogramas (FPS) fue idéntica con y sin la
+> NVIDIA GeForce GTX 1660 SUPER.
 
 Ya se llegó al menú principal, al inicio de la campaña y a **Botzone sin conexión**
 en Autopista Corinto (Zona de guerra, ocho bots en dificultad Recluta).
