@@ -16,10 +16,13 @@ los comandos gráficos de la RSX a Vulkan.
 
 Ya se llegó al menú principal, al inicio de la campaña y a **Botzone sin conexión**
 en Autopista Corinto (Zona de guerra, ocho bots en dificultad Recluta).
-El perfil experimental **6i** alcanzó **20,08 FPS de presentación** durante un
-minuto de campaña en ventana a 1280×720, con un Ryzen 5 5600G y gráficos
-integrados. El contador puede incluir imágenes repetidas. Consultá los
-[resultados y las limitaciones](#rendimiento-y-limitaciones).
+
+**Generación 6 de optimizaciones · 6k publicado · 6x en evaluación.**
+En campaña a 1280×720 con un Ryzen 5 5600G y gráficos integrados, la última
+partida manual (6v) promedió **19,35 FPS de presentación** y el recorrido
+automático en ventana (6x), **19,29**. El contador incluye presentaciones
+repetidas. Todavía no se alcanzan los **30 FPS sostenidos**.
+Ver [rendimiento y limitaciones](#rendimiento-y-limitaciones).
 
 El proyecto sigue en fase de investigación. Hay pausas largas, errores gráficos
 y posibles cierres inesperados. Todavía no se ha probado el juego completo.
@@ -133,15 +136,28 @@ movimiento, el antialiasing, el reescalado y los demás efectos.
 
 ### Perfiles experimentales
 
-Después de crear la vista sin videos, ejecutá `./scripts/native.sh 6i` para
-probar las [optimizaciones acumulativas de gráficos y SPU](docs/native-renderer.md).
-Usá `./scripts/native.sh 6h` para volver al intervalo anterior de consulta del
-FIFO o `./scripts/native.sh 0` para la ruta de referencia. Sin argumentos,
-`native.sh` selecciona el nivel 5. El lanzador estándar `run.sh` no activa 6i.
+Después de crear la vista sin videos, ejecutá `./scripts/native.sh 6k` para
+probar el último [perfil publicado de gráficos y SPU](docs/native-renderer.md).
+Usá `./scripts/native.sh 6i` para comparar sin los cambios de geometría de 6k
+o `./scripts/native.sh 0` para la ruta de referencia. Sin argumentos,
+`native.sh` selecciona el nivel 5. El lanzador estándar `run.sh` no activa 6k.
 
-Para las mediciones se usaron los valores predeterminados del Ryzen 5 5600G
-y se añadió `-DK3_POST_COMPUTE=ON` al configurar CMake. Esta opción experimental
-requiere Vulkan y posprocesamiento para Zen 3. Consultá las
+Las letras identifican variantes de la misma generación, no versiones públicas.
+Esta es la línea de trabajo que se está midiendo:
+
+| Perfil | Cambio respecto de la base | Estado |
+| --- | --- | --- |
+| **6k** | Sobre 6i: optimiza el procesamiento de vértices animados (*Skinning*) y las sondas de iluminación (*LightProbes*). | Disponible en `main` |
+| **6v** | Sobre 6k: reutiliza módulos SPIR-V equivalentes durante la precarga y la partida. | Pruebas locales |
+| **6w** | Sobre 6v: guarda shaders en segundo plano y evita búsquedas redundantes en disco tras una precarga completa. | Pruebas locales |
+| **6x** | Sobre 6w: agrupa comprobaciones y vectoriza accesos a memoria local en diez bloques de geometría SPU. | Pruebas locales |
+
+La **generación 7** queda pendiente de una mejora repetible del tiempo de
+cuadro sin regresiones visuales ni de estabilidad.
+
+Las mediciones usaron `-DK3_POST_COMPUTE=ON`, que requiere Vulkan y
+posprocesamiento para Zen 3. Las comparaciones con 6x también usaron
+`-DK3_PB_LOCAL=ON`, disponible solo en la compilación local. Consultá las
 [opciones de CPU](docs/build.md#opciones-de-cpu) antes de activarlas.
 
 ## Equipo de pruebas
@@ -159,11 +175,27 @@ Esta es la máquina de desarrollo. **No representa los requisitos mínimos.**
 
 ## Rendimiento y limitaciones
 
-Las [pruebas interactivas](docs/performance.md#campaña-interactiva-y-botzone)
-se midieron con el panel Vulkan a 1280×720 y DoF al 100 %. La prueba 6i usó
-FXAA y control manual. Los 1.205 intervalos incluyen una pausa de 1,15 s.
-Los recorridos y las versiones difieren, así que las mediciones anteriores
-sirven de contexto y no permiten calcular una mejora directa.
+### Campaña en ventana · 17 de diciembre de 2026
+
+Vulkan a 1280×720, FXAA y profundidad de campo (DoF) al 100 %. Se cuentan
+los intervalos entre presentaciones desde la primera copia de escena FXAA,
+incluidas las pausas. Los recorridos y controles difieren: **estas dos
+sesiones no son una comparación directa de rendimiento**.
+
+| Perfil y control | Duración | Intervalos | FPS de presentación | Media / p95 / p99 (ms) | Máximo (ms) | Pausas ≥250 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6v · manual | 85,37 s | 1652 | **19,35** | 51,68 / 107,30 / 123,55 | 2020,32 | 2 |
+| 6x · automático, ventana virtual de Gamescope | 100,51 s | 1939 | **19,29** | 51,83 / 107,95 / 118,08 | 222,58 | 0 |
+
+En 6x, entre las copias FXAA 120 y 840, se registraron **720 copias de
+escena y 1291 intervalos de presentación** (10,74 copias/s). Una misma
+escena puede presentarse varias veces. Ninguno de esos contadores mide
+los cambios de píxeles ni los pasos de simulación.
+
+### Referencias anteriores
+
+Las [pruebas anteriores de campaña y Botzone](docs/performance.md#campaña-interactiva-y-botzone)
+corresponden a otras versiones y recorridos.
 
 | Recorrido | Duración | FPS de presentación | Media / p95 / p99 (ms) | Mayor pausa |
 | --- | ---: | ---: | ---: | ---: |
@@ -191,13 +223,33 @@ manual posterior algunas prendas aún se veían más oscuras. Ver los
 
 ### Mediciones sin ventana
 
-Estas capturas con caché precalentada cuentan **cambios de búfer decodificados
-por la RSX** (flips), no FPS en pantalla. La muestra 6i incluye 240 intervalos
-y las anteriores, 100 cada una. La carga de trabajo varía entre pruebas.
+Estas capturas cuentan **cambios de búfer decodificados por la RSX** (flips),
+no FPS en pantalla. En cada comparación se alternó el orden de los perfiles
+y se midieron 300 intervalos por perfil a 720p con FXAA. Compará solo las
+filas con la misma caché inicial.
+
+| Caché inicial | Perfil | Flips RSX/s | Media / p95 / p99 (ms) | Espera de enlace FIFO (ms) | Comandos GPU (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Parcial · 1835 shaders | 6v | 11,193 | 89,34 / 116,74 / 151,24 | 22,88 | 18,06 |
+| Parcial · 1835 shaders | 6x | 11,131 | 89,84 / 116,39 / 153,93 | 23,23 | 18,11 |
+| Completa · 13.304 shaders | 6w | 11,336 | 88,22 / 109,35 / 114,09 | 24,89 | 18,13 |
+| Completa · 13.304 shaders | 6x | 11,437 | 87,44 / 107,87 / 112,78 | 23,96 | 18,11 |
+
+Con caché parcial, 6x redujo un **11,7 %** el tiempo de CPU muestreado en
+`PB.Geometry` frente a 6v, pero el cuadro completo tardó 0,50 ms más en
+promedio. Con caché completa, 6x mejoró la media frente a 6w en 0,78 ms,
+sin repetir la mejora en ambos pares. Las esperas de enlace del FIFO
+siguen por encima del objetivo provisional de 20 ms por intervalo.
+
+**Referencias publicadas con caché precalentada.** La comparación de
+[6k con 6i](docs/native-renderer.md) abarcó 300 intervalos por perfil.
+Las dos pruebas anteriores incluyeron 100 intervalos cada una, con cargas
+de trabajo distintas.
 
 | Recorrido | Flips RSX/s | Media / p95 / p99 (ms) | CPU del hilo FIFO (ms/intervalo) | Comandos GPU (ms/intervalo) |
 | --- | ---: | ---: | ---: | ---: |
-| Campaña (6i, FXAA) | 11,497 | 86,98 / 107,89 / 112,24 | 43,93 | 17,69 |
+| Campaña (6i, FXAA) | 11,240 | 88,97 / 107,75 / 113,60 | 45,71 | 18,15 |
+| Campaña (6k, FXAA) | 11,359 | 88,04 / 107,05 / 111,74 | 45,42 | 18,12 |
 | Campaña (anterior) | 7,429 | 134,61 / 160,97 / 167,46 | 71,31 | 20,06 |
 | Botzone (anterior) | 6,962 | 143,63 / 163,61 / 167,08 | 62,32 | 13,20 |
 
