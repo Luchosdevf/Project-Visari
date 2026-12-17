@@ -1,4 +1,4 @@
-# Project Visari
+# ![Project Visari](docs/assets/project-visari.webp)
 
 **Prueba de concepto inicial (Early Proof of Concept) · Linux x86-64 · Killzone 3 (BCUS98234, versión 1.00)**
 
